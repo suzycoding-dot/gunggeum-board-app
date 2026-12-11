@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>궁금해요 게시판</title>
+<meta name="description" content="궁금한 걸 묻고, 서로 답해 주는 곳이에요. 닉네임만 정하면 바로 시작할 수 있어요.">
+<meta name="theme-color" content="#2f6bff">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icon.svg">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/pretendard@1.3.9/dist/web/static/pretendard.css">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div class="wrap">
+<header>
+  <h1><a href="#" id="home">궁금해요 게시판</a></h1>
+  <div class="me" id="me" hidden><b id="meNick"></b> 님 · <button class="link" id="renameBtn" type="button">닉네임 변경</button></div>
+</header>
+<p class="mut" id="status">불러오는 중…</p>
+
+<section class="gate" id="gate" hidden>
+  <div class="logo" aria-hidden="true">?</div>
+  <h2 id="gateTitle">궁금해요 게시판</h2>
+  <p class="mut" id="gateSub">궁금한 걸 묻고, 서로 답해 주는 곳이에요. 게시판에서 쓸 닉네임만 정하면 바로 시작할 수 있어요.</p>
+  <form id="nickForm" autocomplete="off">
+    <label for="nickIn">닉네임</label>
+    <input id="nickIn" maxlength="16" placeholder="예: 코딩하는호랑이" required>
+    <button class="btn pri" type="submit" id="nickSave">시작하기</button>
+    <button class="btn" type="button" id="nickCancel" hidden>취소</button>
+    <p class="err" id="nickErr"></p>
+  </form>
+  <p class="mut small">이메일이나 비밀번호는 필요 없어요. 이 기기에서는 계속 이 닉네임으로 쓸 수 있어요.</p>
+</section>
+
+<section id="board" hidden>
+  <div class="bar">
+    <input id="q" type="search" placeholder="질문 검색" autocomplete="off">
+    <button class="btn pri" id="askBtn" type="button">질문하기</button>
+  </div>
+  <div class="list" id="list"></div>
+  <p class="empty" id="empty" hidden></p>
+</section>
+
+<section id="ask" hidden>
+  <form class="compose" id="askForm" autocomplete="off">
+    <h2>질문하기</h2>
+    <input id="askT" maxlength="100" placeholder="제목" required>
+    <textarea id="askB" maxlength="4000" placeholder="궁금한 내용을 자세히 적어 주세요"></textarea>
+    <p class="err" id="askErr"></p>
+    <div class="row"><button class="btn" type="button" id="askCancel">취소</button><button class="btn pri" type="submit" id="askSave">올리기</button></div>
+  </form>
+</section>
+
+<section id="detail" hidden>
+  <button class="link" id="back" type="button">← 목록으로</button>
+  <article class="post">
+    <h2 id="dT"></h2>
+    <div class="meta" id="dMeta"></div>
+    <div class="body" id="dB"></div>
+    <div class="tools" id="dTools"></div>
+  </article>
+  <h3 class="cm-h" id="cmH">댓글</h3>
+  <div id="cms"></div>
+  <form class="cform" id="cForm" autocomplete="off">
+    <textarea id="cIn" maxlength="2000" placeholder="댓글을 남겨 주세요" required></textarea>
+    <p class="err" id="cErr"></p>
+    <div class="row"><button class="btn pri" type="submit" id="cSave">댓글 달기</button></div>
+  </form>
+</section>
+
+<section id="admin" hidden>
+  <form class="compose" id="admForm" autocomplete="off">
+    <h2>관리자</h2>
+    <p class="mut" id="admState"></p>
+    <input id="admIn" type="password" placeholder="관리자 비밀번호" autocomplete="current-password">
+    <p class="err" id="admErr"></p>
+    <div class="row"><button class="btn" type="button" id="admOut" hidden>관리자 나가기</button><button class="btn" type="button" id="admBack">돌아가기</button><button class="btn pri" type="submit" id="admSave">확인</button></div>
+  </form>
+</section>
+
+<footer><a href="#admin" class="mut small">관리자</a></footer>
+</div>
+<script src="/app.js?v=3"></script>
+</body>
+</html>

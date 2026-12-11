@@ -1,0 +1,204 @@
+// 궁금해요 게시판 API — Netlify Functions + Netlify Blobs
+import { getStore } from "@netlify/blobs";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+
+export const config = { path: "/api/*" };
+
+const store = () => getStore({ name: "board", consistency: "strong" });
+const json = (data, status = 200, extra = {}) =>
+  new Response(JSON.stringify(data), {
+    status,
+    headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", ...extra },
+  });
+const fail = (msg, status = 400) => json({ error: msg }, status);
+const sha = (s) => createHash("sha256").update(s).digest("hex");
+const newId = () => Date.now().toString(36) + randomBytes(5).toString("hex");
+const clean = (s, max) =>
+  String(s ?? "")
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "")
+    .replace(/\r\n?/g, "\n")
+    .trim()
+    .slice(0, max);
+
+async function body(req) {
+  try { return await req.json(); } catch { return {}; }
+}
+
+async function me(req, s) {
+  const tok = req.headers.get("x-token");
+  if (!tok || tok.length < 20 || tok.length > 200) return null;
+  const uid = await s.get("tokens/" + sha(tok));
+  if (!uid) return null;
+  const u = await s.get("users/" + uid, { type: "json" });
+  return u ? { id: uid, nick: u.nick } : null;
+}
+
+function isAdmin(req) {
+  const want = process.env.ADMIN_PASSWORD || "";
+  const got = req.headers.get("x-admin-password") || "";
+  if (!want || !got) return false;
+  const a = Buffer.from(sha(want)), b = Buffer.from(sha(got));
+  return timingSafeEqual(a, b);
+}
+
+// 사용자별 1분에 limit 번까지
+async function rateOk(s, key, limit) {
+  const now = Date.now();
+  const k = "rl/" + key;
+  const arr = ((await s.get(k, { type: "json" })) || []).filter((t) => now - t < 60000);
+  if (arr.length >= limit) return false;
+  arr.push(now);
+  await s.setJSON(k, arr);
+  return true;
+}
+
+async function touch(s) {
+  await s.setJSON("meta/latest", { at: Date.now() });
+}
+
+function validNick(n) {
+  return n.length >= 2 && n.length <= 16 && !/[\n<>]/.test(n);
+}
+
+async function claimNick(s, nick, uid) {
+  const key = "nicks/" + sha(nick.toLowerCase());
+  const owner = await s.get(key);
+  if (owner && owner !== uid) return false;
+  await s.set(key, uid);
+  return true;
+}
+
+export default async (req) => {
+  const s = store();
+  const url = new URL(req.url);
+  const parts = url.pathname.replace(/^\/api\/?/, "").split("/").filter(Boolean);
+  const m = req.method;
+
+  try {
+    // ---- 앱 배지용: 최신 활동 시각 ----
+    if (m === "GET" && parts[0] === "latest") {
+      const meta = await s.get("meta/latest", { type: "json" });
+      const { blobs: p } = await s.list({ prefix: "posts/" });
+      const { blobs: c } = await s.list({ prefix: "comments/" });
+      return json({ latest: meta?.at || 0, count: p.length + c.length }, 200, { "access-control-allow-origin": "*" });
+    }
+
+    // ---- 가입 / 내 정보 / 닉네임 변경 ----
+    if (m === "POST" && parts[0] === "register") {
+      const ip = req.headers.get("x-nf-client-connection-ip") || "x";
+      if (!(await rateOk(s, "reg-" + sha(ip), 5))) return fail("잠시 후 다시 시도해 주세요.", 429);
+      const nick = clean((await body(req)).nick, 16).replace(/\s+/g, " ");
+      if (!validNick(nick)) return fail("닉네임은 2~16자로 적어 주세요.");
+      const uid = newId();
+      if (!(await claimNick(s, nick, uid))) return fail("이미 쓰는 사람이 있어요.", 409);
+      const token = randomBytes(24).toString("hex");
+      await s.setJSON("users/" + uid, { nick, at: Date.now() });
+      await s.set("tokens/" + sha(token), uid);
+      return json({ token, id: uid, nick });
+    }
+    if (m === "GET" && parts[0] === "me") {
+      const u = await me(req, s);
+      return u ? json(u) : fail("로그인 정보가 없어요.", 401);
+    }
+    if (m === "POST" && parts[0] === "nick") {
+      const u = await me(req, s);
+      if (!u) return fail("로그인 정보가 없어요.", 401);
+      if (!(await rateOk(s, "nick-" + u.id, 5))) return fail("잠시 후 다시 시도해 주세요.", 429);
+      const nick = clean((await body(req)).nick, 16).replace(/\s+/g, " ");
+      if (!validNick(nick)) return fail("닉네임은 2~16자로 적어 주세요.");
+      if (nick.toLowerCase() !== u.nick.toLowerCase()) {
+        if (!(await claimNick(s, nick, u.id))) return fail("이미 쓰는 사람이 있어요.", 409);
+        await s.delete("nicks/" + sha(u.nick.toLowerCase()));
+      }
+      await s.setJSON("users/" + u.id, { nick, at: Date.now() });
+      return json({ id: u.id, nick });
+    }
+
+    // ---- 관리자 확인 ----
+    if (m === "POST" && parts[0] === "admin") {
+      if (!process.env.ADMIN_PASSWORD) return fail("관리자 비밀번호가 아직 설정되지 않았어요.", 503);
+      const ip = req.headers.get("x-nf-client-connection-ip") || "x";
+      if (!(await rateOk(s, "adm-" + sha(ip), 5))) return fail("잠시 후 다시 시도해 주세요.", 429);
+      return isAdmin(req) ? json({ ok: true }) : fail("비밀번호가 맞지 않아요.", 403);
+    }
+
+    // ---- 질문 목록 ----
+    if (m === "GET" && parts[0] === "posts" && parts.length === 1) {
+      const { blobs } = await s.list({ prefix: "posts/" });
+      const { blobs: cs } = await s.list({ prefix: "comments/" });
+      const counts = {};
+      for (const b of cs) { const pid = b.key.split("/")[1]; counts[pid] = (counts[pid] || 0) + 1; }
+      const posts = (await Promise.all(blobs.map((b) => s.get(b.key, { type: "json" })))).filter(Boolean);
+      posts.sort((a, b) => b.at - a.at);
+      return json(posts.map((p) => ({ ...p, comments: counts[p.id] || 0 })));
+    }
+
+    // ---- 질문 하나 + 댓글 ----
+    if (m === "GET" && parts[0] === "posts" && parts.length === 2) {
+      const p = await s.get("posts/" + parts[1], { type: "json" });
+      if (!p) return fail("삭제되었거나 없는 질문이에요.", 404);
+      const { blobs } = await s.list({ prefix: "comments/" + p.id + "/" });
+      const comments = (await Promise.all(blobs.map((b) => s.get(b.key, { type: "json" })))).filter(Boolean);
+      comments.sort((a, b) => a.at - b.at);
+      return json({ post: p, comments });
+    }
+
+    // ---- 질문 올리기 ----
+    if (m === "POST" && parts[0] === "posts" && parts.length === 1) {
+      const u = await me(req, s);
+      if (!u) return fail("닉네임을 먼저 정해 주세요.", 401);
+      if (!(await rateOk(s, "w-" + u.id, 10))) return fail("너무 빨리 올리고 있어요. 1분 뒤에 다시 해 주세요.", 429);
+      const b = await body(req);
+      const title = clean(b.title, 100).replace(/\n/g, " ");
+      const text = clean(b.body, 4000);
+      if (!title) return fail("제목을 적어 주세요.");
+      const p = { id: newId(), title, body: text, author: u.id, nick: u.nick, at: Date.now() };
+      await s.setJSON("posts/" + p.id, p);
+      await touch(s);
+      return json(p, 201);
+    }
+
+    // ---- 댓글 달기 ----
+    if (m === "POST" && parts[0] === "posts" && parts[2] === "comments") {
+      const u = await me(req, s);
+      if (!u) return fail("닉네임을 먼저 정해 주세요.", 401);
+      if (!(await rateOk(s, "w-" + u.id, 10))) return fail("너무 빨리 올리고 있어요. 1분 뒤에 다시 해 주세요.", 429);
+      const p = await s.get("posts/" + parts[1], { type: "json" });
+      if (!p) return fail("삭제되었거나 없는 질문이에요.", 404);
+      const text = clean((await body(req)).text, 2000);
+      if (!text) return fail("댓글 내용을 적어 주세요.");
+      const c = { id: newId(), postId: p.id, text, author: u.id, nick: u.nick, at: Date.now() };
+      await s.setJSON("comments/" + p.id + "/" + c.id, c);
+      await touch(s);
+      return json(c, 201);
+    }
+
+    // ---- 질문 삭제 (댓글도 함께) ----
+    if (m === "DELETE" && parts[0] === "posts" && parts.length === 2) {
+      const p = await s.get("posts/" + parts[1], { type: "json" });
+      if (!p) return json({ ok: true });
+      const u = await me(req, s);
+      if (!(isAdmin(req) || (u && u.id === p.author))) return fail("지울 권한이 없어요.", 403);
+      const { blobs } = await s.list({ prefix: "comments/" + p.id + "/" });
+      await Promise.all(blobs.map((b) => s.delete(b.key)));
+      await s.delete("posts/" + p.id);
+      return json({ ok: true });
+    }
+
+    // ---- 댓글 삭제 ----
+    if (m === "DELETE" && parts[0] === "comments" && parts.length === 3) {
+      const key = "comments/" + parts[1] + "/" + parts[2];
+      const c = await s.get(key, { type: "json" });
+      if (!c) return json({ ok: true });
+      const u = await me(req, s);
+      if (!(isAdmin(req) || (u && u.id === c.author))) return fail("지울 권한이 없어요.", 403);
+      await s.delete(key);
+      return json({ ok: true });
+    }
+
+    return fail("없는 주소예요.", 404);
+  } catch (e) {
+    console.error("api error", e && e.message);
+    return fail("잠시 문제가 생겼어요. 다시 시도해 주세요.", 500);
+  }
+};
