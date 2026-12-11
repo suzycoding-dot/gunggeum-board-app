@@ -1,0 +1,38 @@
+name: Deploy web board to Netlify
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'web/**'
+      - 'netlify.toml'
+      - '.github/workflows/deploy-web.yml'
+  workflow_dispatch:
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check Netlify token
+        env:
+          NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
+        run: |
+          if [ -z "$NETLIFY_AUTH_TOKEN" ]; then
+            echo "::error::NETLIFY_AUTH_TOKEN 비밀값이 없어요. 저장소 Settings > Secrets and variables > Actions 에 추가해 주세요."
+            exit 1
+          fi
+      - name: Install function dependencies
+        run: npm install --no-audit --no-fund
+        working-directory: web
+      - name: Deploy to production
+        env:
+          NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
+          NETLIFY_SITE_ID: f0fe259c-1eb4-4e65-afbc-1be79f1dafb5
+        run: |
+          npx --yes netlify-cli@latest deploy --prod \
+            --dir web/public \
+            --functions web/netlify/functions \
+            --site "$NETLIFY_SITE_ID" \
+            --message "GitHub ${GITHUB_SHA::7}"
