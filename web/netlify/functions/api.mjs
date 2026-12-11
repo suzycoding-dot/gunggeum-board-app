@@ -134,6 +134,28 @@ async function migrateLegacy(s) {
   await s.setJSON("meta/migrated-v1", { at: Date.now(), posts: blobs.length });
 }
 
+// 사용자 삭제: 닉네임을 풀어 주고 로그인 정보를 지워요. withPosts면 글·댓글도 지워요.
+async function deleteUser(s, uid, doc, withPosts) {
+  const nk = "nicks/" + sha(String(doc.nick).toLowerCase());
+  if ((await s.get(nk)) === uid) await s.delete(nk);
+  const { blobs: tks } = await s.list({ prefix: "tokens/" });
+  for (const t of tks) if ((await s.get(t.key)) === uid) await s.delete(t.key);
+  if (withPosts) {
+    const { blobs: ps } = await s.list({ prefix: "posts/" });
+    for (const b of ps) {
+      const p = await s.get(b.key, { type: "json" });
+      if (p && p.author === uid) {
+        const { blobs: cs } = await s.list({ prefix: "comments/" + p.id + "/" });
+        for (const c of cs) await s.delete(c.key);
+        await s.delete(b.key);
+      }
+    }
+    const { blobs: cs } = await s.list({ prefix: "comments/" });
+    for (const b of cs) { const c = await s.get(b.key, { type: "json" }); if (c && c.author === uid) await s.delete(b.key); }
+  }
+  await s.delete("users/" + uid);
+}
+
 export default async (req) => {
   const s = store();
   const url = new URL(req.url);
@@ -208,6 +230,14 @@ export default async (req) => {
       await s.setJSON("users/" + u.id, { ...doc, nick: finalNick });
       return json({ id: u.id, nick: finalNick, hasPin: !!doc.pin, renamed: finalNick !== nick });
     }
+    // 내 계정 삭제 (본인)
+    if (m === "DELETE" && parts[0] === "me") {
+      const u = await me(req, s);
+      if (!u) return fail("로그인 정보가 없어요.", 401);
+      const doc = (await s.get("users/" + u.id, { type: "json" })) || { nick: u.nick };
+      await deleteUser(s, u.id, doc, url.searchParams.get("posts") === "1");
+      return json({ ok: true });
+    }
     // 내 PIN 정하기/바꾸기
     if (m === "POST" && parts[0] === "pin") {
       const u = await me(req, s);
@@ -274,25 +304,7 @@ export default async (req) => {
         return json({ ok: true });
       }
       if (m === "DELETE" && parts.length === 3) {
-        const withPosts = url.searchParams.get("posts") === "1";
-        const nk = "nicks/" + sha(String(doc.nick).toLowerCase());
-        if ((await s.get(nk)) === uid) await s.delete(nk);
-        const { blobs: tks } = await s.list({ prefix: "tokens/" });
-        for (const t of tks) if ((await s.get(t.key)) === uid) await s.delete(t.key);
-        if (withPosts) {
-          const { blobs: ps } = await s.list({ prefix: "posts/" });
-          for (const b of ps) {
-            const p = await s.get(b.key, { type: "json" });
-            if (p && p.author === uid) {
-              const { blobs: cs } = await s.list({ prefix: "comments/" + p.id + "/" });
-              for (const c of cs) await s.delete(c.key);
-              await s.delete(b.key);
-            }
-          }
-          const { blobs: cs } = await s.list({ prefix: "comments/" });
-          for (const b of cs) { const c = await s.get(b.key, { type: "json" }); if (c && c.author === uid) await s.delete(b.key); }
-        }
-        await s.delete("users/" + uid);
+        await deleteUser(s, uid, doc, url.searchParams.get("posts") === "1");
         return json({ ok: true });
       }
       return fail("없는 주소예요.", 404);
