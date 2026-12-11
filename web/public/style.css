@@ -95,3 +95,12 @@ footer{text-align:center;margin-top:44px}
 footer a{text-decoration:none}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 #back{color:#fff;margin-bottom:6px}
+.lbl{font-size:14px;font-weight:700}
+#mine form + form{border-top:2px dashed var(--line);padding-top:14px;margin-top:6px}
+.urow{display:flex;gap:10px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.urow .grow{flex:1;min-width:120px}
+.urow .acts{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.urow input{width:90px;padding:8px 10px}
+.btn.sm{min-height:38px;padding:6px 12px;font-size:14px}
+.btn.danger{color:var(--red);border-color:var(--red)}
+.btn.danger.arm{background:var(--red);color:#fff}

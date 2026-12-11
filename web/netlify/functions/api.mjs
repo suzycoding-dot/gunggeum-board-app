@@ -30,7 +30,7 @@ async function me(req, s) {
   const uid = await s.get("tokens/" + sha(tok));
   if (!uid) return null;
   const u = await s.get("users/" + uid, { type: "json" });
-  return u ? { id: uid, nick: u.nick } : null;
+  return u ? { id: uid, nick: u.nick, hasPin: !!u.pin } : null;
 }
 
 function isAdmin(req) {
@@ -54,6 +54,22 @@ async function rateOk(s, key, limit) {
 
 async function touch(s) {
   await s.setJSON("meta/latest", { at: Date.now() });
+}
+
+const validPin = (p) => /^[0-9]{4}$/.test(String(p || ""));
+const pinHash = (uid, pin) => sha("pin:" + uid + ":" + pin);
+
+async function issueToken(s, uid) {
+  const token = randomBytes(24).toString("hex");
+  await s.set("tokens/" + sha(token), uid);
+  return token;
+}
+
+async function userByNick(s, nick) {
+  const uid = await s.get("nicks/" + sha(nick.toLowerCase()));
+  if (!uid) return null;
+  const u = await s.get("users/" + uid, { type: "json" });
+  return u ? { id: uid, ...u } : null;
 }
 
 function validNick(n) {
@@ -136,17 +152,37 @@ export default async (req) => {
     }
 
     // ---- 가입 / 내 정보 / 닉네임 변경 ----
+    // 닉네임 + PIN 4자리로 들어오기:
+    //  - 없는 닉네임이면 새로 만들어요
+    //  - 있는 닉네임이고 PIN이 맞으면 그 계정으로 들어와요
+    //  - mode:"new" 이면 뒤에 숫자를 붙여 새로 만들어요
     if (m === "POST" && parts[0] === "register") {
       const ip = req.headers.get("x-nf-client-connection-ip") || "x";
-      if (!(await rateOk(s, "reg-" + sha(ip), 5))) return fail("잠시 후 다시 시도해 주세요.", 429);
-      const nick = clean((await body(req)).nick, 16).replace(/\s+/g, " ");
+      if (!(await rateOk(s, "reg-" + sha(ip), 10))) return fail("잠시 후 다시 시도해 주세요.", 429);
+      const b = await body(req);
+      const nick = clean(b.nick, 16).replace(/\s+/g, " ");
+      const pin = String(b.pin || "");
       if (!validNick(nick)) return fail("닉네임은 2~16자로 적어 주세요.");
+      if (!validPin(pin)) return fail("PIN은 숫자 4자리로 적어 주세요.");
+      const existing = await userByNick(s, nick);
+      if (existing && b.mode !== "new") {
+        if (!(await rateOk(s, "login-" + existing.id, 6))) return fail("PIN을 너무 많이 틀렸어요. 1분 뒤에 다시 해 주세요.", 429);
+        if (existing.pin && existing.pin === pinHash(existing.id, pin)) {
+          const token = await issueToken(s, existing.id);
+          return json({ token, id: existing.id, nick: existing.nick, login: true });
+        }
+        let suggest = null;
+        for (let n = 2; n < 1000 && !suggest; n++) {
+          const t = String(n), cand = nick.slice(0, 16 - t.length) + t;
+          if (!(await s.get("nicks/" + sha(cand.toLowerCase())))) suggest = cand;
+        }
+        return json({ error: existing.pin ? "이미 있는 닉네임이에요. 내 닉네임이면 PIN을 다시 확인해 주세요." : "이미 있는 닉네임인데 PIN이 정해져 있지 않아요. 관리자에게 PIN을 정해 달라고 하세요.", suggest }, 409);
+      }
       const uid = newId();
       const got = await claimNickAuto(s, nick, uid);
       if (!got) return fail("닉네임을 정하지 못했어요. 다른 닉네임으로 해 주세요.", 409);
-      const token = randomBytes(24).toString("hex");
-      await s.setJSON("users/" + uid, { nick: got, at: Date.now() });
-      await s.set("tokens/" + sha(token), uid);
+      await s.setJSON("users/" + uid, { nick: got, at: Date.now(), pin: pinHash(uid, pin) });
+      const token = await issueToken(s, uid);
       return json({ token, id: uid, nick: got, renamed: got !== nick });
     }
     if (m === "GET" && parts[0] === "me") {
@@ -168,12 +204,23 @@ export default async (req) => {
           if ((await s.get(oldKey)) === u.id) await s.delete(oldKey);
         }
       }
-      await s.setJSON("users/" + u.id, { nick: finalNick, at: Date.now() });
-      return json({ id: u.id, nick: finalNick, renamed: finalNick !== nick });
+      const doc = (await s.get("users/" + u.id, { type: "json" })) || {};
+      await s.setJSON("users/" + u.id, { ...doc, nick: finalNick });
+      return json({ id: u.id, nick: finalNick, hasPin: !!doc.pin, renamed: finalNick !== nick });
+    }
+    // 내 PIN 정하기/바꾸기
+    if (m === "POST" && parts[0] === "pin") {
+      const u = await me(req, s);
+      if (!u) return fail("로그인 정보가 없어요.", 401);
+      const pin = String((await body(req)).pin || "");
+      if (!validPin(pin)) return fail("PIN은 숫자 4자리로 적어 주세요.");
+      const doc = (await s.get("users/" + u.id, { type: "json" })) || { nick: u.nick };
+      await s.setJSON("users/" + u.id, { ...doc, pin: pinHash(u.id, pin) });
+      return json({ ok: true });
     }
 
     // ---- 관리자 확인 ----
-    if (m === "POST" && parts[0] === "admin") {
+    if (m === "POST" && parts[0] === "admin" && parts.length === 1) {
       if (!process.env.ADMIN_PASSWORD) return fail("관리자 비밀번호가 아직 설정되지 않았어요.", 503);
       const ip = req.headers.get("x-nf-client-connection-ip") || "x";
       if (!(await rateOk(s, "adm-" + sha(ip), 5))) return fail("잠시 후 다시 시도해 주세요.", 429);
@@ -198,6 +245,57 @@ export default async (req) => {
         out.push({ name, count: blobs.length, keys: blobs.slice(0, 60).map((b) => b.key), samples });
       }
       return json(out);
+    }
+
+    // ---- (관리자) 사용자 목록 / 삭제 / PIN 정하기 ----
+    if (parts[0] === "admin" && parts[1] === "users") {
+      if (!isAdmin(req)) return fail("관리자만 할 수 있어요.", 403);
+      if (m === "GET" && parts.length === 2) {
+        const { blobs } = await s.list({ prefix: "users/" });
+        const users = [];
+        for (const b of blobs) { const u = await s.get(b.key, { type: "json" }); if (u) users.push({ id: b.key.slice(6), nick: u.nick, at: u.at || 0, hasPin: !!u.pin }); }
+        const counts = {};
+        for (const pre of ["posts/", "comments/"]) {
+          const { blobs: bs } = await s.list({ prefix: pre });
+          for (const b of bs) { const d = await s.get(b.key, { type: "json" }); if (d && d.author) counts[d.author] = (counts[d.author] || 0) + 1; }
+        }
+        users.forEach((u) => { u.writes = counts[u.id] || 0; });
+        users.sort((a, b) => a.nick.localeCompare(b.nick, "ko"));
+        return json(users);
+      }
+      const uid = String(parts[2] || "");
+      if (!/^[a-z0-9]+$/i.test(uid)) return fail("잘못된 요청이에요.");
+      const doc = await s.get("users/" + uid, { type: "json" });
+      if (!doc) return fail("없는 사용자예요.", 404);
+      if (m === "POST" && parts[3] === "pin") {
+        const pin = String((await body(req)).pin || "");
+        if (!validPin(pin)) return fail("PIN은 숫자 4자리로 적어 주세요.");
+        await s.setJSON("users/" + uid, { ...doc, pin: pinHash(uid, pin) });
+        return json({ ok: true });
+      }
+      if (m === "DELETE" && parts.length === 3) {
+        const withPosts = url.searchParams.get("posts") === "1";
+        const nk = "nicks/" + sha(String(doc.nick).toLowerCase());
+        if ((await s.get(nk)) === uid) await s.delete(nk);
+        const { blobs: tks } = await s.list({ prefix: "tokens/" });
+        for (const t of tks) if ((await s.get(t.key)) === uid) await s.delete(t.key);
+        if (withPosts) {
+          const { blobs: ps } = await s.list({ prefix: "posts/" });
+          for (const b of ps) {
+            const p = await s.get(b.key, { type: "json" });
+            if (p && p.author === uid) {
+              const { blobs: cs } = await s.list({ prefix: "comments/" + p.id + "/" });
+              for (const c of cs) await s.delete(c.key);
+              await s.delete(b.key);
+            }
+          }
+          const { blobs: cs } = await s.list({ prefix: "comments/" });
+          for (const b of cs) { const c = await s.get(b.key, { type: "json" }); if (c && c.author === uid) await s.delete(b.key); }
+        }
+        await s.delete("users/" + uid);
+        return json({ ok: true });
+      }
+      return fail("없는 주소예요.", 404);
     }
 
     // ---- 질문 목록 ----

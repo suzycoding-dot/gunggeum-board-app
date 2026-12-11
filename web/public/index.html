@@ -10,12 +10,12 @@
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/icon.svg">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/pretendard@1.3.9/dist/web/static/pretendard.css">
-<link rel="stylesheet" href="/style.css?v=6">
+<link rel="stylesheet" href="/style.css?v=7">
 </head>
 <body>
 <div class="top"><div class="top-in">
   <h1><a href="#" id="home"><span class="mark">?</span>궁금해요 게시판</a></h1>
-  <div class="me" id="me" hidden><b id="meNick"></b> 님 · <button class="link" id="renameBtn" type="button">닉네임 변경</button></div>
+  <div class="me" id="me" hidden><b id="meNick"></b> 님 · <button class="link" id="renameBtn" type="button">내 정보</button></div>
 </div></div>
 
 <div class="wrap">
@@ -29,11 +29,14 @@
   <form id="nickForm" autocomplete="off">
     <label for="nickIn">닉네임</label>
     <input id="nickIn" maxlength="16" placeholder="예: 코딩하는호랑이" required>
+    <label for="pinIn" id="pinLabel">PIN (숫자 4자리)</label>
+    <input id="pinIn" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" placeholder="••••" autocomplete="off">
     <button class="btn pri" type="submit" id="nickSave">시작하기</button>
+    <button class="btn" type="button" id="suggestBtn" hidden></button>
     <button class="btn" type="button" id="nickCancel" hidden>취소</button>
     <p class="err" id="nickErr"></p>
   </form>
-  <p class="mut small">같은 닉네임이 있으면 뒤에 숫자가 자동으로 붙어요. 이메일이나 비밀번호는 필요 없어요.</p>
+  <p class="mut small" id="gateHelp">처음이면 닉네임과 PIN을 새로 정하고, 다른 기기에서는 같은 닉네임과 PIN으로 들어오세요. 이메일은 필요 없어요.</p>
 </section>
 
 <section id="board" hidden>
@@ -72,6 +75,25 @@
   </form>
 </section>
 
+<section id="mine" class="panel" hidden>
+  <div class="compose">
+    <h2>🙂 내 정보</h2>
+    <form id="renameForm" class="compose" autocomplete="off">
+      <label for="renameIn" class="lbl">닉네임</label>
+      <input id="renameIn" maxlength="16">
+      <div class="row"><button class="btn pri" type="submit" id="renameSave">닉네임 바꾸기</button></div>
+      <p class="err" id="renameErr"></p>
+    </form>
+    <form id="pinForm" class="compose" autocomplete="off">
+      <label for="newPin" class="lbl" id="pinState">PIN (숫자 4자리)</label>
+      <input id="newPin" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" placeholder="새 PIN 4자리">
+      <div class="row"><button class="btn pri" type="submit" id="pinSave">PIN 저장</button></div>
+      <p class="err" id="pinErr"></p>
+    </form>
+    <div class="row"><button class="btn" type="button" id="mineBack">돌아가기</button></div>
+  </div>
+</section>
+
 <section id="admin" class="panel" hidden>
   <form class="compose" id="admForm" autocomplete="off">
     <h2>🔐 관리자</h2>
@@ -80,10 +102,16 @@
     <p class="err" id="admErr"></p>
     <div class="row"><button class="btn" type="button" id="admOut" hidden>관리자 나가기</button><button class="btn" type="button" id="admBack">돌아가기</button><button class="btn pri" type="submit" id="admSave">확인</button></div>
   </form>
+  <div id="users" hidden>
+    <h3 class="cm-h" style="margin-left:0">👥 사용자 관리</h3>
+    <label class="mut small" style="display:flex;gap:6px;align-items:center;margin-bottom:8px"><input type="checkbox" id="delPosts" style="width:auto"> 사용자를 삭제할 때 그 사람이 쓴 글과 댓글도 함께 지우기</label>
+    <p class="err" id="usersErr"></p>
+    <div id="userList"></div>
+  </div>
 </section>
 
 <footer><a href="#admin" class="mut small">관리자</a></footer>
 </div>
-<script src="/app.js?v=5"></script>
+<script src="/app.js?v=7"></script>
 </body>
 </html>

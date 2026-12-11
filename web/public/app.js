@@ -38,11 +38,11 @@
     const res = await fetch('/api' + path, { ...opts, headers, cache: 'no-store' });
     let data = {};
     try { data = await res.json(); } catch {}
-    if (!res.ok) { const e = new Error(data.error || '문제가 생겼어요. 다시 시도해 주세요.'); e.status = res.status; throw e; }
+    if (!res.ok) { const e = new Error(data.error || '문제가 생겼어요. 다시 시도해 주세요.'); e.status = res.status; e.data = data; throw e; }
     return data;
   }
 
-  const views = ['gate', 'board', 'ask', 'detail', 'admin'];
+  const views = ['gate', 'board', 'ask', 'detail', 'admin', 'mine'];
   function show(v) { state.view = v; for (const s of views) $(s).hidden = s !== v; window.scrollTo(0, 0); }
 
   function renderMe() {
@@ -54,7 +54,8 @@
   async function route() {
     const h = location.hash.replace(/^#\/?/, '');
     if (h === 'admin') { openAdmin(); return; }
-    if (!state.me) { openGate(false); return; }
+    if (!state.me) { openGate(); return; }
+    if (h === 'me') { openMine(); return; }
     if (h === 'ask') { show('ask'); setTimeout(() => $('askT').focus(), 30); return; }
     if (h.startsWith('q/')) { show('detail'); state.delArm = null; await loadDetail(h.slice(2)); return; }
     show('board'); renderBoard(); loadPosts();
@@ -156,31 +157,65 @@
     finally { $('cSave').disabled = false; }
   });
 
-  // ---------- 닉네임 ----------
-  function openGate(rename) {
-    $('gateTitle').textContent = rename ? '닉네임 변경' : '궁금해요 게시판';
-    $('gateSub').hidden = rename;
-    $('nickIn').value = rename && state.me ? state.me.nick : '';
-    $('nickErr').textContent = '';
-    $('nickCancel').hidden = !rename;
-    $('nickSave').textContent = rename ? '저장' : '시작하기';
+  // ---------- 닉네임 + PIN 으로 들어오기 ----------
+  let suggestNick = null;
+  function openGate() {
+    $('nickErr').textContent = ''; $('suggestBtn').hidden = true; suggestNick = null;
     show('gate'); setTimeout(() => $('nickIn').focus(), 30);
   }
-  $('renameBtn').addEventListener('click', () => openGate(true));
-  $('nickCancel').addEventListener('click', route);
-  $('nickForm').addEventListener('submit', async (e) => {
+  async function enter(nick, pin, mode) {
+    $('nickSave').disabled = true; $('suggestBtn').disabled = true; $('nickErr').textContent = ''; $('suggestBtn').hidden = true;
+    try {
+      const r = await api('/register', { method: 'POST', body: JSON.stringify({ nick, pin, mode }) });
+      state.token = r.token; ls.set(TOKEN_KEY, r.token); state.me = { id: r.id, nick: r.nick, hasPin: true };
+      $('pinIn').value = '';
+      renderMe(); route();
+      if (r.login) note(`다시 오셨네요, ${r.nick} 님! 👋`);
+      else if (r.renamed) note(`'${nick}'은(는) 이미 있어서 '${r.nick}'(으)로 만들었어요.`);
+    } catch (err) {
+      $('nickErr').textContent = err.message;
+      suggestNick = err.data && err.data.suggest;
+      if (suggestNick) { $('suggestBtn').textContent = `'${suggestNick}'(으)로 새로 만들기`; $('suggestBtn').hidden = false; }
+    } finally { $('nickSave').disabled = false; $('suggestBtn').disabled = false; }
+  }
+  $('nickForm').addEventListener('submit', (e) => {
     e.preventDefault();
     const nick = $('nickIn').value.trim().replace(/\s+/g, ' ');
-    if (nick.length < 2) { $('nickErr').textContent = '2글자 이상 적어 주세요.'; return; }
-    $('nickSave').disabled = true; $('nickErr').textContent = '';
+    const pin = $('pinIn').value.trim();
+    if (nick.length < 2) { $('nickErr').textContent = '닉네임을 2글자 이상 적어 주세요.'; return; }
+    if (!/^[0-9]{4}$/.test(pin)) { $('nickErr').textContent = 'PIN은 숫자 4자리로 적어 주세요.'; return; }
+    enter(nick, pin);
+  });
+  $('suggestBtn').addEventListener('click', () => { if (suggestNick) enter(suggestNick, $('pinIn').value.trim(), 'new'); });
+
+  // ---------- 내 정보 (닉네임 바꾸기, PIN 정하기) ----------
+  $('renameBtn').addEventListener('click', () => go('me'));
+  $('mineBack').addEventListener('click', () => go(''));
+  function openMine() {
+    show('mine');
+    $('renameIn').value = state.me.nick; $('renameErr').textContent = ''; $('pinErr').textContent = ''; $('newPin').value = '';
+    $('pinState').textContent = state.me.hasPin ? 'PIN 바꾸기 (숫자 4자리)' : '⚠️ 아직 PIN이 없어요. 정해 두면 다른 기기에서도 이 닉네임으로 들어올 수 있어요.';
+  }
+  $('renameForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const nick = $('renameIn').value.trim().replace(/\s+/g, ' ');
+    if (nick.length < 2) { $('renameErr').textContent = '2글자 이상 적어 주세요.'; return; }
+    $('renameSave').disabled = true; $('renameErr').textContent = '';
     try {
-      let r;
-      if (state.me) { r = await api('/nick', { method: 'POST', body: JSON.stringify({ nick }) }); state.me = { id: r.id, nick: r.nick }; }
-      else { r = await api('/register', { method: 'POST', body: JSON.stringify({ nick }) }); state.token = r.token; ls.set(TOKEN_KEY, r.token); state.me = { id: r.id, nick: r.nick }; }
-      renderMe(); route();
-      if (r.renamed) note(`'${nick}'은(는) 이미 있어서 '${r.nick}'(으)로 정했어요.`);
-    } catch (err) { $('nickErr').textContent = err.message; }
-    finally { $('nickSave').disabled = false; }
+      const r = await api('/nick', { method: 'POST', body: JSON.stringify({ nick }) });
+      state.me = { ...state.me, nick: r.nick }; renderMe(); openMine();
+      note(r.renamed ? `'${nick}'은(는) 이미 있어서 '${r.nick}'(으)로 바꿨어요.` : '닉네임을 바꿨어요.');
+    } catch (err) { $('renameErr').textContent = err.message; }
+    finally { $('renameSave').disabled = false; }
+  });
+  $('pinForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const pin = $('newPin').value.trim();
+    if (!/^[0-9]{4}$/.test(pin)) { $('pinErr').textContent = 'PIN은 숫자 4자리로 적어 주세요.'; return; }
+    $('pinSave').disabled = true; $('pinErr').textContent = '';
+    try { await api('/pin', { method: 'POST', body: JSON.stringify({ pin }) }); state.me.hasPin = true; openMine(); note('PIN을 저장했어요. 🔒'); }
+    catch (err) { $('pinErr').textContent = err.message; }
+    finally { $('pinSave').disabled = false; }
   });
 
   // ---------- 관리자 ----------
@@ -189,7 +224,34 @@
     $('admErr').textContent = ''; $('admIn').value = '';
     $('admState').textContent = state.admin ? '관리자 모드예요. 모든 질문과 댓글을 지울 수 있어요.' : '관리자 비밀번호를 넣으면 모든 질문과 댓글을 지울 수 있어요.';
     $('admOut').hidden = !state.admin; $('admIn').hidden = !!state.admin; $('admSave').hidden = !!state.admin;
+    $('users').hidden = !state.admin;
+    if (state.admin) loadUsers();
   }
+  let users = [], uArm = null;
+  async function loadUsers() {
+    try { users = await api('/admin/users'); renderUsers(); }
+    catch (err) { $('usersErr').textContent = err.message; }
+  }
+  function renderUsers() {
+    $('userList').innerHTML = users.map((u) => `<div class="urow" data-uid="${esc(u.id)}">${avatar(u.nick, true)}<div class="grow"><b>${esc(u.nick)}</b><div class="mut small">글·댓글 ${Number(u.writes) || 0}개 · ${u.hasPin ? 'PIN 있음' : 'PIN 없음'}</div></div><div class="acts"><input inputmode="numeric" maxlength="4" placeholder="새 PIN" data-pin="${esc(u.id)}"><button class="btn sm" type="button" data-setpin="${esc(u.id)}">PIN 정하기</button><button class="btn sm danger${uArm === u.id ? ' arm' : ''}" type="button" data-deluser="${esc(u.id)}">${uArm === u.id ? '한 번 더 누르면 삭제' : '삭제'}</button></div></div>`).join('') || '<p class="mut">사용자가 없어요.</p>';
+  }
+  $('userList').addEventListener('click', async (e) => {
+    const sp = e.target.closest('[data-setpin]'), du = e.target.closest('[data-deluser]');
+    $('usersErr').textContent = '';
+    if (sp) {
+      const uid = sp.dataset.setpin; const inp = $('userList').querySelector(`[data-pin="${CSS.escape(uid)}"]`);
+      const pin = (inp && inp.value.trim()) || '';
+      if (!/^[0-9]{4}$/.test(pin)) { $('usersErr').textContent = 'PIN은 숫자 4자리로 적어 주세요.'; return; }
+      try { await api('/admin/users/' + encodeURIComponent(uid) + '/pin', { method: 'POST', body: JSON.stringify({ pin }) }); note('PIN을 정했어요. 그 사람에게 알려 주세요.'); await loadUsers(); }
+      catch (err) { $('usersErr').textContent = err.message; }
+    } else if (du) {
+      const uid = du.dataset.deluser;
+      if (uArm !== uid) { uArm = uid; renderUsers(); return; }
+      uArm = null;
+      try { await api('/admin/users/' + encodeURIComponent(uid) + ($('delPosts').checked ? '?posts=1' : ''), { method: 'DELETE' }); note('사용자를 삭제했어요.'); await loadUsers(); if (uid === (state.me && state.me.id)) { state.me = null; state.token = null; ls.set(TOKEN_KEY, null); renderMe(); } }
+      catch (err) { $('usersErr').textContent = err.message; renderUsers(); }
+    }
+  });
   $('admBack').addEventListener('click', () => go(''));
   $('admOut').addEventListener('click', () => { state.admin = null; ss.set(ADMIN_KEY, null); openAdmin(); });
   $('admForm').addEventListener('submit', async (e) => {
@@ -197,7 +259,7 @@
     const pw = $('admIn').value; if (!pw) return;
     $('admSave').disabled = true; $('admErr').textContent = '';
     state.admin = pw;
-    try { await api('/admin', { method: 'POST' }); ss.set(ADMIN_KEY, pw); go(''); }
+    try { await api('/admin', { method: 'POST' }); ss.set(ADMIN_KEY, pw); openAdmin(); }
     catch (err) { state.admin = null; $('admErr').textContent = err.message; }
     finally { $('admSave').disabled = false; }
   });
