@@ -343,6 +343,34 @@ export default async (req) => {
         await s.setJSON("users/" + uid, { ...doc, pin: pinHash(uid, pin) });
         return json({ ok: true });
       }
+      // 계정 합치기: 이 사용자(uid)의 글·댓글·좋아요·로그인을 다른 사용자(into)에게 옮기고 이 사용자는 지워요
+      if (m === "POST" && parts[3] === "merge") {
+        const into = String((await body(req)).into || "");
+        if (!/^[a-z0-9]+$/i.test(into) || into === uid) return fail("합칠 계정을 골라 주세요.");
+        const target = await s.get("users/" + into, { type: "json" });
+        if (!target) return fail("합칠 계정이 없어요.", 404);
+        const swapLikes = (arr) => Array.isArray(arr) ? [...new Set(arr.map((x) => (x === uid ? into : x)))] : arr;
+        for (const pre of ["posts/", "comments/"]) {
+          const { blobs } = await s.list({ prefix: pre });
+          for (const b of blobs) {
+            const d = await s.get(b.key, { type: "json" });
+            if (!d) continue;
+            const hit = d.author === uid || (Array.isArray(d.likedBy) && d.likedBy.includes(uid));
+            if (!hit) continue;
+            if (d.author === uid) { d.author = into; d.nick = target.nick; }
+            d.likedBy = swapLikes(d.likedBy);
+            await s.setJSON(b.key, d);
+          }
+        }
+        const { blobs: tks } = await s.list({ prefix: "tokens/" });
+        for (const t of tks) if ((await s.get(t.key)) === uid) await s.set(t.key, into);
+        const nk = "nicks/" + sha(String(doc.nick).toLowerCase());
+        if ((await s.get(nk)) === uid) await s.delete(nk);
+        await s.delete("users/" + uid);
+        const tk = "nicks/" + sha(String(target.nick).toLowerCase());
+        if (!(await s.get(tk))) await s.set(tk, into);
+        return json({ ok: true });
+      }
       if (m === "DELETE" && parts.length === 3) {
         await deleteUser(s, uid, doc, url.searchParams.get("posts") === "1");
         return json({ ok: true });

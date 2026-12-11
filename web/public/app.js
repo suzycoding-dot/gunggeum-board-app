@@ -31,6 +31,8 @@
     set(k, v) { try { v == null ? sessionStorage.removeItem(k) : sessionStorage.setItem(k, v); } catch {} },
   };
 
+  const PER_PAGE = 10;
+  let page = 1;
   const state = { token: ls.get(TOKEN_KEY), me: null, admin: ss.get(ADMIN_KEY), posts: [], detail: null, view: '', delArm: null };
 
   async function api(path, opts = {}) {
@@ -73,16 +75,28 @@
   }
   function renderBoard() {
     const term = $('q').value.trim().toLowerCase();
-    const rows = state.posts.filter((p) => !term || (p.title + ' ' + p.body + ' ' + p.nick).toLowerCase().includes(term));
+    const all = state.posts.filter((p) => !term || (p.title + ' ' + p.body + ' ' + p.nick).toLowerCase().includes(term));
+    const pages = Math.max(1, Math.ceil(all.length / PER_PAGE));
+    if (page > pages) page = pages;
+    const rows = all.slice((page - 1) * PER_PAGE, page * PER_PAGE);
+    $('pager').innerHTML = pages > 1
+      ? `<button type="button" class="pg" data-pg="${page - 1}" ${page === 1 ? 'disabled' : ''} aria-label="이전 페이지">‹</button>` +
+        Array.from({ length: pages }, (_, i) => i + 1).map((n) => `<button type="button" class="pg${n === page ? ' on' : ''}" data-pg="${n}" aria-label="${n}페이지"${n === page ? ' aria-current="page"' : ''}>${n}</button>`).join('') +
+        `<button type="button" class="pg" data-pg="${page + 1}" ${page === pages ? 'disabled' : ''} aria-label="다음 페이지">›</button>`
+      : '';
     $('list').innerHTML = rows.map((p) => {
       const likes = Array.isArray(p.likedBy) ? p.likedBy.length : 0;
       return `<button class="item" type="button" data-id="${esc(p.id)}" style="--c:${colorOf(p.nick)}">${avImg(p.av)}<span class="grow"><h3>${esc(p.title)}</h3><span class="meta"><span>${esc(p.nick)}</span><span>· ${esc(ago(p.at))}</span><span class="chip cc">💬 ${Number(p.comments) || 0}</span>${likes ? `<span class="chip cl">👍 ${likes}</span>` : ''}</span></span></button>`;
     }).join('');
-    $('empty').hidden = rows.length > 0;
+    $('empty').hidden = all.length > 0;
     $('empty').innerHTML = state.posts.length ? '<span class="big">🔎</span>검색 결과가 없어요.' : '<span class="big">🌱</span>아직 질문이 없어요. 첫 질문을 올려 보세요!';
   }
   $('list').addEventListener('click', (e) => { const b = e.target.closest('[data-id]'); if (b) go('q/' + b.dataset.id); });
-  $('q').addEventListener('input', renderBoard);
+  $('q').addEventListener('input', () => { page = 1; renderBoard(); });
+  $('pager').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-pg]'); if (!b || b.disabled) return;
+    page = Number(b.dataset.pg); renderBoard(); window.scrollTo(0, 0);
+  });
 
   // ---------- 상세 ----------
   async function loadDetail(id) {
@@ -238,17 +252,27 @@
     $('users').hidden = !state.admin;
     if (state.admin) loadUsers();
   }
-  let users = [], uArm = null;
+  let users = [], uArm = null, mArm = null;
   async function loadUsers() {
     try { users = await api('/admin/users'); renderUsers(); }
     catch (err) { $('usersErr').textContent = err.message; }
   }
   function renderUsers() {
-    $('userList').innerHTML = users.map((u) => `<div class="urow" data-uid="${esc(u.id)}">${avImg(u.av, true)}<div class="grow"><b>${esc(u.nick)}</b><div class="mut small">글·댓글 ${Number(u.writes) || 0}개 · ${u.hasPin ? 'PIN 있음' : 'PIN 없음'}</div></div><div class="acts"><input inputmode="numeric" maxlength="4" placeholder="새 PIN" data-pin="${esc(u.id)}"><button class="btn sm" type="button" data-setpin="${esc(u.id)}">PIN 정하기</button><button class="btn sm danger${uArm === u.id ? ' arm' : ''}" type="button" data-deluser="${esc(u.id)}">${uArm === u.id ? '한 번 더 누르면 삭제' : '삭제'}</button></div></div>`).join('') || '<p class="mut">사용자가 없어요.</p>';
+    $('userList').innerHTML = users.map((u) => `<div class="urow" data-uid="${esc(u.id)}">${avImg(u.av, true)}<div class="grow"><b>${esc(u.nick)}</b><div class="mut small">글·댓글 ${Number(u.writes) || 0}개 · ${u.hasPin ? 'PIN 있음' : 'PIN 없음'}</div></div><div class="acts"><input inputmode="numeric" maxlength="4" placeholder="새 PIN" data-pin="${esc(u.id)}"><button class="btn sm" type="button" data-setpin="${esc(u.id)}">PIN 정하기</button><select data-mergesel="${esc(u.id)}" aria-label="합칠 계정"><option value="">합칠 계정…</option>${users.filter((o) => o.id !== u.id).map((o) => `<option value="${esc(o.id)}">${esc(o.nick)} (글·댓글 ${Number(o.writes) || 0})</option>`).join('')}</select><button class="btn sm" type="button" data-merge="${esc(u.id)}">${mArm === u.id ? '한 번 더 누르면 합치기' : '합치기'}</button><button class="btn sm danger${uArm === u.id ? ' arm' : ''}" type="button" data-deluser="${esc(u.id)}">${uArm === u.id ? '한 번 더 누르면 삭제' : '삭제'}</button></div></div>`).join('') || '<p class="mut">사용자가 없어요.</p>';
   }
   $('userList').addEventListener('click', async (e) => {
-    const sp = e.target.closest('[data-setpin]'), du = e.target.closest('[data-deluser]');
+    const sp = e.target.closest('[data-setpin]'), du = e.target.closest('[data-deluser]'), mg = e.target.closest('[data-merge]');
     $('usersErr').textContent = '';
+    if (mg) {
+      const uid = mg.dataset.merge; const sel = $('userList').querySelector(`[data-mergesel="${CSS.escape(uid)}"]`);
+      const into = sel && sel.value;
+      if (!into) { $('usersErr').textContent = '합칠 계정을 먼저 골라 주세요. 이 계정의 글·댓글이 고른 계정으로 옮겨지고, 이 계정은 사라져요.'; return; }
+      if (mArm !== uid) { mArm = uid; renderUsers(); const s2 = $('userList').querySelector(`[data-mergesel="${CSS.escape(uid)}"]`); if (s2) s2.value = into; return; }
+      mArm = null;
+      try { await api('/admin/users/' + encodeURIComponent(uid) + '/merge', { method: 'POST', body: JSON.stringify({ into }) }); note('계정을 합쳤어요.'); await loadUsers(); }
+      catch (err) { $('usersErr').textContent = err.message; renderUsers(); }
+      return;
+    }
     if (sp) {
       const uid = sp.dataset.setpin; const inp = $('userList').querySelector(`[data-pin="${CSS.escape(uid)}"]`);
       const pin = (inp && inp.value.trim()) || '';
