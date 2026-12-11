@@ -1,5 +1,5 @@
 // 궁금해요 게시판 API — Netlify Functions + Netlify Blobs
-import { getStore } from "@netlify/blobs";
+import { getStore, listStores } from "@netlify/blobs";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 
 export const config = { path: "/api/*" };
@@ -120,6 +120,26 @@ export default async (req) => {
       const ip = req.headers.get("x-nf-client-connection-ip") || "x";
       if (!(await rateOk(s, "adm-" + sha(ip), 5))) return fail("잠시 후 다시 시도해 주세요.", 429);
       return isAdmin(req) ? json({ ok: true }) : fail("비밀번호가 맞지 않아요.", 403);
+    }
+
+    // ---- (관리자 전용) 저장 공간 점검: 예전 글 찾기 ----
+    if (m === "GET" && parts[0] === "admin" && parts[1] === "stores") {
+      if (!isAdmin(req)) return fail("관리자만 볼 수 있어요.", 403);
+      const { stores } = await listStores();
+      const out = [];
+      for (const name of stores) {
+        const st = getStore({ name, consistency: "strong" });
+        const { blobs } = await st.list();
+        const samples = {};
+        for (const b of blobs) {
+          const pre = b.key.split("/")[0];
+          if (samples[pre] || Object.keys(samples).length > 15) continue;
+          const v = await st.get(b.key);
+          samples[pre] = { key: b.key, value: String(v ?? "").slice(0, 400) };
+        }
+        out.push({ name, count: blobs.length, keys: blobs.slice(0, 60).map((b) => b.key), samples });
+      }
+      return json(out);
     }
 
     // ---- 질문 목록 ----
