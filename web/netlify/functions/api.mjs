@@ -68,6 +68,17 @@ async function claimNick(s, nick, uid) {
   return true;
 }
 
+// 같은 닉네임이 있으면 뒤에 숫자를 붙여요: 호랑이 → 호랑이2 → 호랑이3 …
+async function claimNickAuto(s, nick, uid) {
+  if (await claimNick(s, nick, uid)) return nick;
+  for (let n = 2; n < 1000; n++) {
+    const tail = String(n);
+    const cand = nick.slice(0, 16 - tail.length) + tail;
+    if (await claimNick(s, cand, uid)) return cand;
+  }
+  return null;
+}
+
 
 // ---- 예전 형식(post/<id>, users, index) 글을 새 형식으로 한 번 옮기기 ----
 // 원본은 지우지 않아요. 이미 옮긴 항목은 다시 덮어쓰지 않아요.
@@ -131,11 +142,12 @@ export default async (req) => {
       const nick = clean((await body(req)).nick, 16).replace(/\s+/g, " ");
       if (!validNick(nick)) return fail("닉네임은 2~16자로 적어 주세요.");
       const uid = newId();
-      if (!(await claimNick(s, nick, uid))) return fail("이미 쓰는 사람이 있어요.", 409);
+      const got = await claimNickAuto(s, nick, uid);
+      if (!got) return fail("닉네임을 정하지 못했어요. 다른 닉네임으로 해 주세요.", 409);
       const token = randomBytes(24).toString("hex");
-      await s.setJSON("users/" + uid, { nick, at: Date.now() });
+      await s.setJSON("users/" + uid, { nick: got, at: Date.now() });
       await s.set("tokens/" + sha(token), uid);
-      return json({ token, id: uid, nick });
+      return json({ token, id: uid, nick: got, renamed: got !== nick });
     }
     if (m === "GET" && parts[0] === "me") {
       const u = await me(req, s);
@@ -147,12 +159,17 @@ export default async (req) => {
       if (!(await rateOk(s, "nick-" + u.id, 5))) return fail("잠시 후 다시 시도해 주세요.", 429);
       const nick = clean((await body(req)).nick, 16).replace(/\s+/g, " ");
       if (!validNick(nick)) return fail("닉네임은 2~16자로 적어 주세요.");
+      let finalNick = nick;
       if (nick.toLowerCase() !== u.nick.toLowerCase()) {
-        if (!(await claimNick(s, nick, u.id))) return fail("이미 쓰는 사람이 있어요.", 409);
-        await s.delete("nicks/" + sha(u.nick.toLowerCase()));
+        finalNick = await claimNickAuto(s, nick, u.id);
+        if (!finalNick) return fail("닉네임을 정하지 못했어요. 다른 닉네임으로 해 주세요.", 409);
+        if (finalNick.toLowerCase() !== u.nick.toLowerCase()) {
+          const oldKey = "nicks/" + sha(u.nick.toLowerCase());
+          if ((await s.get(oldKey)) === u.id) await s.delete(oldKey);
+        }
       }
-      await s.setJSON("users/" + u.id, { nick, at: Date.now() });
-      return json({ id: u.id, nick });
+      await s.setJSON("users/" + u.id, { nick: finalNick, at: Date.now() });
+      return json({ id: u.id, nick: finalNick, renamed: finalNick !== nick });
     }
 
     // ---- 관리자 확인 ----
@@ -232,6 +249,25 @@ export default async (req) => {
       await s.setJSON("comments/" + p.id + "/" + c.id, c);
       await touch(s);
       return json(c, 201);
+    }
+
+    // ---- 좋아요 👍 (누르면 켜고, 다시 누르면 꺼요) ----
+    if (m === "POST" && parts[0] === "like") {
+      const u = await me(req, s);
+      if (!u) return fail("닉네임을 먼저 정해 주세요.", 401);
+      if (!(await rateOk(s, "like-" + u.id, 40))) return fail("잠시 후 다시 눌러 주세요.", 429);
+      const b = await body(req);
+      const pid = String(b.postId || "").slice(0, 60);
+      const cid = b.commentId ? String(b.commentId).slice(0, 60) : "";
+      if (!/^[a-z0-9]+$/i.test(pid) || (cid && !/^[a-z0-9]+$/i.test(cid))) return fail("잘못된 요청이에요.");
+      const key = cid ? "comments/" + pid + "/" + cid : "posts/" + pid;
+      const doc = await s.get(key, { type: "json" });
+      if (!doc) return fail("삭제되었거나 없는 글이에요.", 404);
+      const set = new Set(Array.isArray(doc.likedBy) ? doc.likedBy : []);
+      if (set.has(u.id)) set.delete(u.id); else set.add(u.id);
+      doc.likedBy = [...set];
+      await s.setJSON(key, doc);
+      return json({ likes: doc.likedBy.length, liked: set.has(u.id) });
     }
 
     // ---- 질문 삭제 (댓글도 함께) ----

@@ -12,6 +12,12 @@
     return `${d.getFullYear()}.${d.getMonth() + 1}.${d.getDate()}`;
   };
 
+  const COLORS = ['#4f6bff', '#ff5fa2', '#2ec4a6', '#8b5cf6', '#ff8a3d', '#e0a800', '#22a6f2', '#f25c54'];
+  const colorOf = (s) => { let h = 0; for (const ch of String(s || '')) h = (h * 31 + ch.codePointAt(0)) >>> 0; return COLORS[h % COLORS.length]; };
+  const avatar = (nick, sm) => `<span class="av${sm ? ' sm' : ''}" style="--c:${colorOf(nick)}" aria-hidden="true">${esc([...String(nick || '?')][0])}</span>`;
+  const likeBtn = (data, liked, n, sm) => `<button class="like${liked ? ' on' : ''}${sm ? ' sm' : ''}" type="button" ${data} aria-pressed="${liked}" aria-label="좋아요 ${n}"><span class="e">👍</span>${n || ''}</button>`;
+  const note = (msg) => { const n = $('note'); n.textContent = msg; n.hidden = !msg; if (msg) setTimeout(() => { n.hidden = true; }, 6000); };
+
   const TOKEN_KEY = 'ggb_token';
   const ADMIN_KEY = 'ggb_admin';
   const ls = {
@@ -64,9 +70,12 @@
   function renderBoard() {
     const term = $('q').value.trim().toLowerCase();
     const rows = state.posts.filter((p) => !term || (p.title + ' ' + p.body + ' ' + p.nick).toLowerCase().includes(term));
-    $('list').innerHTML = rows.map((p) => `<button class="item" type="button" data-id="${esc(p.id)}"><h3>${esc(p.title)}</h3><div class="meta"><span>${esc(p.nick)}</span><span>${esc(ago(p.at))}</span><span class="cnt">댓글 ${Number(p.comments) || 0}</span></div></button>`).join('');
+    $('list').innerHTML = rows.map((p) => {
+      const likes = Array.isArray(p.likedBy) ? p.likedBy.length : 0;
+      return `<button class="item" type="button" data-id="${esc(p.id)}" style="--c:${colorOf(p.nick)}">${avatar(p.nick)}<span class="grow"><h3>${esc(p.title)}</h3><span class="meta"><span>${esc(p.nick)}</span><span>· ${esc(ago(p.at))}</span><span class="chip cm">💬 ${Number(p.comments) || 0}</span>${likes ? `<span class="chip lk">👍 ${likes}</span>` : ''}</span></span></button>`;
+    }).join('');
     $('empty').hidden = rows.length > 0;
-    $('empty').textContent = state.posts.length ? '검색 결과가 없어요.' : '아직 질문이 없어요. 첫 질문을 올려 보세요!';
+    $('empty').innerHTML = state.posts.length ? '<span class="big">🔎</span>검색 결과가 없어요.' : '<span class="big">🌱</span>아직 질문이 없어요. 첫 질문을 올려 보세요!';
   }
   $('list').addEventListener('click', (e) => { const b = e.target.closest('[data-id]'); if (b) go('q/' + b.dataset.id); });
   $('q').addEventListener('input', renderBoard);
@@ -81,21 +90,38 @@
     const d = state.detail;
     const ok = d && d.post;
     $('cmH').hidden = !ok; $('cForm').hidden = !ok;
-    if (!ok) { $('dT').textContent = d ? d.error : '불러오는 중…'; $('dMeta').innerHTML = ''; $('dB').textContent = ''; $('dTools').innerHTML = ''; $('cms').innerHTML = ''; return; }
+    if (!ok) { $('dT').textContent = d ? d.error : '불러오는 중…'; $('dMeta').innerHTML = ''; $('dB').textContent = ''; $('dAct').innerHTML = ''; $('cms').innerHTML = ''; return; }
     const p = d.post, myId = state.me && state.me.id, adm = !!state.admin;
+    const pl = Array.isArray(p.likedBy) ? p.likedBy : [];
+    $('post').style.setProperty('--c', colorOf(p.nick));
     $('dT').textContent = p.title;
-    $('dMeta').innerHTML = `<span>${esc(p.nick)}</span><span>${esc(ago(p.at))}</span>`;
+    $('dMeta').innerHTML = `${avatar(p.nick, true)}<b style="color:var(--ink)">${esc(p.nick)}</b><span>· ${esc(ago(p.at))}</span>`;
     $('dB').innerHTML = linkify(p.body);
     const k = 'p:' + p.id;
-    $('dTools').innerHTML = (p.author === myId || adm) ? `<button class="link del" type="button" data-del="${esc(k)}">${state.delArm === k ? '한 번 더 누르면 삭제' : '질문 삭제'}</button>` : '';
-    $('cmH').textContent = `댓글 ${d.comments.length}`;
+    const delP = (p.author === myId || adm) ? `<button class="link del" type="button" data-del="${esc(k)}">${state.delArm === k ? '한 번 더 누르면 삭제' : '질문 삭제'}</button>` : '<span></span>';
+    $('dAct').innerHTML = likeBtn(`data-like="${esc(p.id)}"`, pl.includes(myId), pl.length) + delP;
+    $('cmH').textContent = `💬 댓글 ${d.comments.length}`;
     $('cms').innerHTML = d.comments.map((c) => {
       const ck = 'c:' + c.postId + ':' + c.id;
-      const del = (c.author === myId || adm) ? `<button class="link del" type="button" data-del="${esc(ck)}">${state.delArm === ck ? '한 번 더 누르면 삭제' : '삭제'}</button>` : '';
-      return `<div class="cm"><div class="meta"><span><b>${esc(c.nick)}</b> · ${esc(ago(c.at))}</span>${del}</div><div class="txt">${linkify(c.text)}</div></div>`;
-    }).join('') || '<p class="mut">첫 댓글을 남겨 보세요.</p>';
+      const cl = Array.isArray(c.likedBy) ? c.likedBy : [];
+      const del = (c.author === myId || adm) ? `<button class="link del" type="button" data-del="${esc(ck)}">${state.delArm === ck ? '한 번 더 누르면 삭제' : '삭제'}</button>` : '<span></span>';
+      return `<div class="cm">${avatar(c.nick, true)}<div class="grow"><div class="meta"><b>${esc(c.nick)}</b><span>· ${esc(ago(c.at))}</span></div><div class="txt">${linkify(c.text)}</div><div class="cm-foot">${likeBtn(`data-like="${esc(c.postId)}" data-cid="${esc(c.id)}"`, cl.includes(myId), cl.length, true)}${del}</div></div></div>`;
+    }).join('') || '<p class="mut" style="padding:0 4px">첫 댓글을 남겨 보세요. 🙌</p>';
   }
   $('detail').addEventListener('click', async (e) => {
+    const lb = e.target.closest('[data-like]');
+    if (lb) {
+      if (lb.disabled) return;
+      lb.disabled = true;
+      try {
+        const r = await api('/like', { method: 'POST', body: JSON.stringify({ postId: lb.dataset.like, commentId: lb.dataset.cid || undefined }) });
+        const myId = state.me && state.me.id;
+        const tgt = lb.dataset.cid ? state.detail.comments.find((c) => c.id === lb.dataset.cid) : state.detail.post;
+        if (tgt) { const set = new Set(tgt.likedBy || []); r.liked ? set.add(myId) : set.delete(myId); tgt.likedBy = [...set]; }
+        renderDetail();
+      } catch (err) { $('cErr').textContent = err.message; lb.disabled = false; }
+      return;
+    }
     const b = e.target.closest('[data-del]'); if (!b) return;
     const key = b.dataset.del;
     if (state.delArm !== key) { state.delArm = key; renderDetail(); return; }
@@ -148,9 +174,11 @@
     if (nick.length < 2) { $('nickErr').textContent = '2글자 이상 적어 주세요.'; return; }
     $('nickSave').disabled = true; $('nickErr').textContent = '';
     try {
-      if (state.me) { state.me = await api('/nick', { method: 'POST', body: JSON.stringify({ nick }) }); }
-      else { const r = await api('/register', { method: 'POST', body: JSON.stringify({ nick }) }); state.token = r.token; ls.set(TOKEN_KEY, r.token); state.me = { id: r.id, nick: r.nick }; }
+      let r;
+      if (state.me) { r = await api('/nick', { method: 'POST', body: JSON.stringify({ nick }) }); state.me = { id: r.id, nick: r.nick }; }
+      else { r = await api('/register', { method: 'POST', body: JSON.stringify({ nick }) }); state.token = r.token; ls.set(TOKEN_KEY, r.token); state.me = { id: r.id, nick: r.nick }; }
       renderMe(); route();
+      if (r.renamed) note(`'${nick}'은(는) 이미 있어서 '${r.nick}'(으)로 정했어요.`);
     } catch (err) { $('nickErr').textContent = err.message; }
     finally { $('nickSave').disabled = false; }
   });
