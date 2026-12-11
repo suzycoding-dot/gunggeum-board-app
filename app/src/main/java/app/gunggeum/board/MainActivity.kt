@@ -1,0 +1,71 @@
+package app.gunggeum.board
+
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.view.ViewGroup
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
+
+class MainActivity : Activity() {
+    private lateinit var web: WebView
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        web = WebView(this)
+        web.setBackgroundColor(Color.WHITE)
+        web.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true      // 닉네임 로그인 정보(localStorage) 유지
+            cacheMode = WebSettings.LOAD_DEFAULT
+        }
+        web.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean {
+                val host = req.url.host ?: return false
+                if (host.endsWith("gunggeumhaeyo-board.netlify.app")) return false
+                startActivity(Intent(Intent.ACTION_VIEW, req.url)) // 바깥 링크는 브라우저로
+                return true
+            }
+        }
+        setContentView(FrameLayout(this).apply {
+            addView(web, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        })
+        if (savedInstanceState == null) web.loadUrl(Config.SITE_URL) else web.restoreState(savedInstanceState)
+
+        BadgeWorker.ensureChannel(this)
+        BadgeWorker.schedule(this)
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1)
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // 앱을 열면 NEW 표시를 지우고, 지금까지 본 것으로 기록
+        BadgeWorker.clear(this)
+        Thread {
+            val latest = Latest.fetch() ?: return@Thread
+            val prefs = getSharedPreferences(Config.PREFS, Context.MODE_PRIVATE)
+            prefs.edit().putLong(Config.KEY_SEEN, latest).putLong(Config.KEY_NOTIFIED, latest).apply()
+        }.start()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        web.saveState(outState)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (web.canGoBack()) web.goBack() else @Suppress("DEPRECATION") super.onBackPressed()
+    }
+}
