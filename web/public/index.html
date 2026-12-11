@@ -10,12 +10,12 @@
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/icon.svg">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/pretendard@1.3.9/dist/web/static/pretendard.css">
-<link rel="stylesheet" href="/style.css?v=7">
+<link rel="stylesheet" href="/style.css?v=8">
 </head>
 <body>
 <div class="top"><div class="top-in">
   <h1><a href="#" id="home"><span class="mark">?</span>궁금해요 게시판</a></h1>
-  <div class="me" id="me" hidden><b id="meNick"></b> 님 · <button class="link" id="renameBtn" type="button">내 정보</button></div>
+  <div class="me" id="me" hidden><span id="meAv"></span><b id="meNick"></b> 님 · <button class="link" id="renameBtn" type="button">내 정보</button></div>
 </div></div>
 
 <div class="wrap">
@@ -78,6 +78,8 @@
 <section id="mine" class="panel" hidden>
   <div class="compose">
     <h2>🙂 내 정보</h2>
+    <p class="lbl" style="margin:0">프로필 이미지</p>
+    <div class="avpick" id="avPick"></div>
     <form id="renameForm" class="compose" autocomplete="off">
       <label for="renameIn" class="lbl">닉네임</label>
       <input id="renameIn" maxlength="16">
@@ -112,6 +114,6 @@
 
 <footer><a href="#admin" class="mut small">관리자</a></footer>
 </div>
-<script src="/app.js?v=7"></script>
+<script src="/app.js?v=8"></script>
 </body>
 </html>

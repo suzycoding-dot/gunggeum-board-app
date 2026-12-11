@@ -14,7 +14,9 @@
 
   const COLORS = ['#4f6bff', '#ff5fa2', '#2ec4a6', '#8b5cf6', '#ff8a3d', '#e0a800', '#22a6f2', '#f25c54'];
   const colorOf = (s) => { let h = 0; for (const ch of String(s || '')) h = (h * 31 + ch.codePointAt(0)) >>> 0; return COLORS[h % COLORS.length]; };
-  const avatar = (nick, sm) => `<span class="av${sm ? ' sm' : ''}" style="--c:${colorOf(nick)}" aria-hidden="true">${esc([...String(nick || '?')][0])}</span>`;
+  const AV_NAMES = ['토끼', '곰', '고양이', '강아지', '판다', '여우', '펭귄', '병아리', '코알라', '햄스터', '공룡', '유니콘'];
+  const avNum = (n) => { n = Number(n); return Number.isInteger(n) && n >= 1 && n <= 12 ? n : 1; };
+  const avImg = (n, sm) => `<img class="av${sm ? ' sm' : ''}" src="/avatars/${avNum(n)}.jpg" alt="" loading="lazy">`;
   const likeBtn = (data, liked, n, sm) => `<button class="like${liked ? ' on' : ''}${sm ? ' sm' : ''}" type="button" ${data} aria-pressed="${liked}" aria-label="좋아요 ${n}"><span class="e">👍</span>${n || ''}</button>`;
   const note = (msg) => { const n = $('note'); n.textContent = msg; n.hidden = !msg; if (msg) setTimeout(() => { n.hidden = true; }, 6000); };
 
@@ -48,6 +50,7 @@
   function renderMe() {
     $('me').hidden = !state.me;
     $('meNick').textContent = state.me ? state.me.nick : '';
+    $('meAv').innerHTML = state.me ? avImg(state.me.avatar, true) : '';
   }
 
   // ---------- 라우팅 ----------
@@ -73,7 +76,7 @@
     const rows = state.posts.filter((p) => !term || (p.title + ' ' + p.body + ' ' + p.nick).toLowerCase().includes(term));
     $('list').innerHTML = rows.map((p) => {
       const likes = Array.isArray(p.likedBy) ? p.likedBy.length : 0;
-      return `<button class="item" type="button" data-id="${esc(p.id)}" style="--c:${colorOf(p.nick)}">${avatar(p.nick)}<span class="grow"><h3>${esc(p.title)}</h3><span class="meta"><span>${esc(p.nick)}</span><span>· ${esc(ago(p.at))}</span><span class="chip cc">💬 ${Number(p.comments) || 0}</span>${likes ? `<span class="chip cl">👍 ${likes}</span>` : ''}</span></span></button>`;
+      return `<button class="item" type="button" data-id="${esc(p.id)}" style="--c:${colorOf(p.nick)}">${avImg(p.av)}<span class="grow"><h3>${esc(p.title)}</h3><span class="meta"><span>${esc(p.nick)}</span><span>· ${esc(ago(p.at))}</span><span class="chip cc">💬 ${Number(p.comments) || 0}</span>${likes ? `<span class="chip cl">👍 ${likes}</span>` : ''}</span></span></button>`;
     }).join('');
     $('empty').hidden = rows.length > 0;
     $('empty').innerHTML = state.posts.length ? '<span class="big">🔎</span>검색 결과가 없어요.' : '<span class="big">🌱</span>아직 질문이 없어요. 첫 질문을 올려 보세요!';
@@ -96,7 +99,7 @@
     const pl = Array.isArray(p.likedBy) ? p.likedBy : [];
     $('post').style.setProperty('--c', colorOf(p.nick));
     $('dT').textContent = p.title;
-    $('dMeta').innerHTML = `${avatar(p.nick, true)}<b style="color:var(--ink)">${esc(p.nick)}</b><span>· ${esc(ago(p.at))}</span>`;
+    $('dMeta').innerHTML = `${avImg(p.av, true)}<b style="color:var(--ink)">${esc(p.nick)}</b><span>· ${esc(ago(p.at))}</span>`;
     $('dB').innerHTML = linkify(p.body);
     const k = 'p:' + p.id;
     const delP = (p.author === myId || adm) ? `<button class="link del" type="button" data-del="${esc(k)}">${state.delArm === k ? '한 번 더 누르면 삭제' : '질문 삭제'}</button>` : '<span></span>';
@@ -106,7 +109,7 @@
       const ck = 'c:' + c.postId + ':' + c.id;
       const cl = Array.isArray(c.likedBy) ? c.likedBy : [];
       const del = (c.author === myId || adm) ? `<button class="link del" type="button" data-del="${esc(ck)}">${state.delArm === ck ? '한 번 더 누르면 삭제' : '삭제'}</button>` : '<span></span>';
-      return `<div class="cm">${avatar(c.nick, true)}<div class="grow"><div class="meta"><b>${esc(c.nick)}</b><span>· ${esc(ago(c.at))}</span></div><div class="txt">${linkify(c.text)}</div><div class="cm-foot">${likeBtn(`data-like="${esc(c.postId)}" data-cid="${esc(c.id)}"`, cl.includes(myId), cl.length, true)}${del}</div></div></div>`;
+      return `<div class="cm">${avImg(c.av, true)}<div class="grow"><div class="meta"><b>${esc(c.nick)}</b><span>· ${esc(ago(c.at))}</span></div><div class="txt">${linkify(c.text)}</div><div class="cm-foot">${likeBtn(`data-like="${esc(c.postId)}" data-cid="${esc(c.id)}"`, cl.includes(myId), cl.length, true)}${del}</div></div></div>`;
     }).join('') || '<p class="mut" style="padding:0 4px">첫 댓글을 남겨 보세요. 🙌</p>';
   }
   $('detail').addEventListener('click', async (e) => {
@@ -167,7 +170,8 @@
     $('nickSave').disabled = true; $('suggestBtn').disabled = true; $('nickErr').textContent = ''; $('suggestBtn').hidden = true;
     try {
       const r = await api('/register', { method: 'POST', body: JSON.stringify({ nick, pin, mode }) });
-      state.token = r.token; ls.set(TOKEN_KEY, r.token); state.me = { id: r.id, nick: r.nick, hasPin: true };
+      state.token = r.token; ls.set(TOKEN_KEY, r.token);
+      try { state.me = await api('/me'); } catch { state.me = { id: r.id, nick: r.nick, hasPin: true }; }
       $('pinIn').value = '';
       renderMe(); route();
       if (r.login) note(`다시 오셨네요, ${r.nick} 님! 👋`);
@@ -194,8 +198,15 @@
   function openMine() {
     show('mine');
     $('renameIn').value = state.me.nick; $('renameErr').textContent = ''; $('pinErr').textContent = ''; $('newPin').value = '';
+    $('avPick').innerHTML = AV_NAMES.map((name, i) => `<button type="button" class="avopt${avNum(state.me.avatar) === i + 1 ? ' on' : ''}" data-av="${i + 1}" aria-label="${name}" aria-pressed="${avNum(state.me.avatar) === i + 1}"><img src="/avatars/${i + 1}.jpg" alt=""></button>`).join('');
     $('pinState').textContent = state.me.hasPin ? 'PIN 바꾸기 (숫자 4자리)' : '⚠️ 아직 PIN이 없어요. 정해 두면 다른 기기에서도 이 닉네임으로 들어올 수 있어요.';
   }
+  $('avPick').addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-av]'); if (!b) return;
+    const n = Number(b.dataset.av);
+    try { await api('/avatar', { method: 'POST', body: JSON.stringify({ avatar: n }) }); state.me.avatar = n; renderMe(); openMine(); note('프로필 이미지를 바꿨어요.'); }
+    catch (err) { $('renameErr').textContent = err.message; }
+  });
   $('renameForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     const nick = $('renameIn').value.trim().replace(/\s+/g, ' ');
@@ -233,7 +244,7 @@
     catch (err) { $('usersErr').textContent = err.message; }
   }
   function renderUsers() {
-    $('userList').innerHTML = users.map((u) => `<div class="urow" data-uid="${esc(u.id)}">${avatar(u.nick, true)}<div class="grow"><b>${esc(u.nick)}</b><div class="mut small">글·댓글 ${Number(u.writes) || 0}개 · ${u.hasPin ? 'PIN 있음' : 'PIN 없음'}</div></div><div class="acts"><input inputmode="numeric" maxlength="4" placeholder="새 PIN" data-pin="${esc(u.id)}"><button class="btn sm" type="button" data-setpin="${esc(u.id)}">PIN 정하기</button><button class="btn sm danger${uArm === u.id ? ' arm' : ''}" type="button" data-deluser="${esc(u.id)}">${uArm === u.id ? '한 번 더 누르면 삭제' : '삭제'}</button></div></div>`).join('') || '<p class="mut">사용자가 없어요.</p>';
+    $('userList').innerHTML = users.map((u) => `<div class="urow" data-uid="${esc(u.id)}">${avImg(u.av, true)}<div class="grow"><b>${esc(u.nick)}</b><div class="mut small">글·댓글 ${Number(u.writes) || 0}개 · ${u.hasPin ? 'PIN 있음' : 'PIN 없음'}</div></div><div class="acts"><input inputmode="numeric" maxlength="4" placeholder="새 PIN" data-pin="${esc(u.id)}"><button class="btn sm" type="button" data-setpin="${esc(u.id)}">PIN 정하기</button><button class="btn sm danger${uArm === u.id ? ' arm' : ''}" type="button" data-deluser="${esc(u.id)}">${uArm === u.id ? '한 번 더 누르면 삭제' : '삭제'}</button></div></div>`).join('') || '<p class="mut">사용자가 없어요.</p>';
   }
   $('userList').addEventListener('click', async (e) => {
     const sp = e.target.closest('[data-setpin]'), du = e.target.closest('[data-deluser]');

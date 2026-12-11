@@ -30,7 +30,7 @@ async function me(req, s) {
   const uid = await s.get("tokens/" + sha(tok));
   if (!uid) return null;
   const u = await s.get("users/" + uid, { type: "json" });
-  return u ? { id: uid, nick: u.nick, hasPin: !!u.pin } : null;
+  return u ? { id: uid, nick: u.nick, hasPin: !!u.pin, avatar: avatarOf(uid, u) } : null;
 }
 
 function isAdmin(req) {
@@ -56,6 +56,18 @@ async function touch(s) {
   await s.setJSON("meta/latest", { at: Date.now() });
 }
 
+// 프로필 이미지 1~12번. 고르지 않은 사람은 계정 id로 하나가 정해져요.
+const AVATARS = 12;
+const defaultAvatar = (uid) => (parseInt(sha("av:" + uid).slice(0, 8), 16) % AVATARS) + 1;
+const avatarOf = (uid, u) => (u && Number.isInteger(u.avatar) && u.avatar >= 1 && u.avatar <= AVATARS ? u.avatar : defaultAvatar(uid));
+async function avatarMap(s, ids) {
+  const out = {};
+  await Promise.all([...new Set(ids.filter(Boolean))].map(async (id) => {
+    const u = await s.get("users/" + id, { type: "json" });
+    out[id] = { av: avatarOf(id, u), nick: u && u.nick };
+  }));
+  return out;
+}
 const validPin = (p) => /^[0-9]{4}$/.test(String(p || ""));
 const pinHash = (uid, pin) => sha("pin:" + uid + ":" + pin);
 
@@ -256,6 +268,16 @@ export default async (req) => {
       await deleteUser(s, u.id, doc, url.searchParams.get("posts") === "1");
       return json({ ok: true });
     }
+    // 내 프로필 이미지 고르기
+    if (m === "POST" && parts[0] === "avatar") {
+      const u = await me(req, s);
+      if (!u) return fail("로그인 정보가 없어요.", 401);
+      const n = Number((await body(req)).avatar);
+      if (!Number.isInteger(n) || n < 1 || n > AVATARS) return fail("잘못된 이미지예요.");
+      const doc = (await s.get("users/" + u.id, { type: "json" })) || { nick: u.nick };
+      await s.setJSON("users/" + u.id, { ...doc, avatar: n });
+      return json({ ok: true, avatar: n });
+    }
     // 내 PIN 정하기/바꾸기
     if (m === "POST" && parts[0] === "pin") {
       const u = await me(req, s);
@@ -301,7 +323,7 @@ export default async (req) => {
       if (m === "GET" && parts.length === 2) {
         const { blobs } = await s.list({ prefix: "users/" });
         const users = [];
-        for (const b of blobs) { const u = await s.get(b.key, { type: "json" }); if (u) users.push({ id: b.key.slice(6), nick: u.nick, at: u.at || 0, hasPin: !!u.pin }); }
+        for (const b of blobs) { const u = await s.get(b.key, { type: "json" }); if (u) users.push({ id: b.key.slice(6), nick: u.nick, at: u.at || 0, hasPin: !!u.pin, av: avatarOf(b.key.slice(6), u) }); }
         const counts = {};
         for (const pre of ["posts/", "comments/"]) {
           const { blobs: bs } = await s.list({ prefix: pre });
@@ -336,7 +358,8 @@ export default async (req) => {
       for (const b of cs) { const pid = b.key.split("/")[1]; counts[pid] = (counts[pid] || 0) + 1; }
       const posts = (await Promise.all(blobs.map((b) => s.get(b.key, { type: "json" })))).filter(Boolean);
       posts.sort((a, b) => b.at - a.at);
-      return json(posts.map((p) => ({ ...p, comments: counts[p.id] || 0 })));
+      const am = await avatarMap(s, posts.map((p) => p.author));
+      return json(posts.map((p) => ({ ...p, nick: (am[p.author] && am[p.author].nick) || p.nick, av: am[p.author] ? am[p.author].av : 1, comments: counts[p.id] || 0 })));
     }
 
     // ---- 질문 하나 + 댓글 ----
@@ -346,7 +369,9 @@ export default async (req) => {
       const { blobs } = await s.list({ prefix: "comments/" + p.id + "/" });
       const comments = (await Promise.all(blobs.map((b) => s.get(b.key, { type: "json" })))).filter(Boolean);
       comments.sort((a, b) => a.at - b.at);
-      return json({ post: p, comments });
+      const am = await avatarMap(s, [p.author, ...comments.map((c) => c.author)]);
+      const fix = (x) => ({ ...x, nick: (am[x.author] && am[x.author].nick) || x.nick, av: am[x.author] ? am[x.author].av : 1 });
+      return json({ post: fix(p), comments: comments.map(fix) });
     }
 
     // ---- 질문 올리기 ----
