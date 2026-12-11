@@ -18,6 +18,7 @@ import android.widget.FrameLayout
 
 class MainActivity : Activity() {
     private lateinit var web: WebView
+    private val updater by lazy { Updater(this) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -59,10 +60,12 @@ class MainActivity : Activity() {
             checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1)
         }
+        updater.checkOnce()   // 새 버전이 있으면 업데이트할지 물어봐요
     }
 
     override fun onResume() {
         super.onResume()
+        updater.onResume()
         // 앱을 열면 NEW 표시를 지우고, 지금까지 본 것으로 기록
         BadgeWorker.clear(this)
         Thread {
