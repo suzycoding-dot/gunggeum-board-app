@@ -65,11 +65,16 @@ async function issueToken(s, uid) {
   return token;
 }
 
-async function userByNick(s, nick) {
-  const uid = await s.get("nicks/" + sha(nick.toLowerCase()));
-  if (!uid) return null;
-  const u = await s.get("users/" + uid, { type: "json" });
-  return u ? { id: uid, ...u } : null;
+// 같은 닉네임을 쓰는 모든 사용자 (예전 계정·삭제 후 남은 계정까지 빠짐없이 찾기)
+async function usersByNick(s, nick) {
+  const want = String(nick).toLowerCase();
+  const { blobs } = await s.list({ prefix: "users/" });
+  const out = [];
+  for (const b of blobs) {
+    const u = await s.get(b.key, { type: "json" });
+    if (u && String(u.nick).toLowerCase() === want) out.push({ id: b.key.slice(6), ...u });
+  }
+  return out;
 }
 
 function validNick(n) {
@@ -80,6 +85,7 @@ async function claimNick(s, nick, uid) {
   const key = "nicks/" + sha(nick.toLowerCase());
   const owner = await s.get(key);
   if (owner && owner !== uid) return false;
+  if (!owner && (await usersByNick(s, nick)).some((u) => u.id !== uid)) return false;
   await s.set(key, uid);
   return true;
 }
@@ -194,19 +200,23 @@ export default async (req) => {
       const pin = String(b.pin || "");
       if (!validNick(nick)) return fail("닉네임은 2~16자로 적어 주세요.");
       if (!validPin(pin)) return fail("PIN은 숫자 4자리로 적어 주세요.");
-      const existing = await userByNick(s, nick);
-      if (existing && b.mode !== "new") {
-        if (!(await rateOk(s, "login-" + existing.id, 6))) return fail("PIN을 너무 많이 틀렸어요. 1분 뒤에 다시 해 주세요.", 429);
-        if (existing.pin && existing.pin === pinHash(existing.id, pin)) {
-          const token = await issueToken(s, existing.id);
-          return json({ token, id: existing.id, nick: existing.nick, login: true });
+      const same = b.mode === "new" ? [] : await usersByNick(s, nick);
+      if (same.length) {
+        const key = "login-" + sha(nick.toLowerCase());
+        if (!(await rateOk(s, key, 6))) return fail("PIN을 너무 많이 틀렸어요. 1분 뒤에 다시 해 주세요.", 429);
+        const hit = same.find((u) => u.pin && u.pin === pinHash(u.id, pin));
+        if (hit) {
+          await s.set("nicks/" + sha(nick.toLowerCase()), hit.id); // 이 닉네임 = 이 계정으로 다시 고정
+          const token = await issueToken(s, hit.id);
+          return json({ token, id: hit.id, nick: hit.nick, login: true });
         }
         let suggest = null;
         for (let n = 2; n < 1000 && !suggest; n++) {
           const t = String(n), cand = nick.slice(0, 16 - t.length) + t;
-          if (!(await s.get("nicks/" + sha(cand.toLowerCase())))) suggest = cand;
+          if (!(await s.get("nicks/" + sha(cand.toLowerCase()))) && !(await usersByNick(s, cand)).length) suggest = cand;
         }
-        return json({ error: existing.pin ? "이미 있는 닉네임이에요. 내 닉네임이면 PIN을 다시 확인해 주세요." : "이미 있는 닉네임인데 PIN이 정해져 있지 않아요. 관리자에게 PIN을 정해 달라고 하세요.", suggest }, 409);
+        const anyPin = same.some((u) => u.pin);
+        return json({ error: anyPin ? "이미 있는 닉네임이에요. 내 닉네임이면 PIN을 다시 확인해 주세요." : "이미 있는 닉네임인데 PIN이 정해져 있지 않아요. 관리자에게 PIN을 정해 달라고 하세요.", suggest }, 409);
       }
       const uid = newId();
       const got = await claimNickAuto(s, nick, uid);
