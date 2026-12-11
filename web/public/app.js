@@ -252,27 +252,17 @@
     $('users').hidden = !state.admin;
     if (state.admin) loadUsers();
   }
-  let users = [], uArm = null, mArm = null;
+  let users = [], uArm = null;
   async function loadUsers() {
     try { users = await api('/admin/users'); renderUsers(); }
     catch (err) { $('usersErr').textContent = err.message; }
   }
   function renderUsers() {
-    $('userList').innerHTML = users.map((u) => `<div class="urow" data-uid="${esc(u.id)}">${avImg(u.av, true)}<div class="grow"><b>${esc(u.nick)}</b><div class="mut small">글·댓글 ${Number(u.writes) || 0}개 · ${u.hasPin ? 'PIN 있음' : 'PIN 없음'}</div></div><div class="acts"><input inputmode="numeric" maxlength="4" placeholder="새 PIN" data-pin="${esc(u.id)}"><button class="btn sm" type="button" data-setpin="${esc(u.id)}">PIN 정하기</button><select data-mergesel="${esc(u.id)}" aria-label="합칠 계정"><option value="">합칠 계정…</option>${users.filter((o) => o.id !== u.id).map((o) => `<option value="${esc(o.id)}">${esc(o.nick)} (글·댓글 ${Number(o.writes) || 0})</option>`).join('')}</select><button class="btn sm" type="button" data-merge="${esc(u.id)}">${mArm === u.id ? '한 번 더 누르면 합치기' : '합치기'}</button><button class="btn sm danger${uArm === u.id ? ' arm' : ''}" type="button" data-deluser="${esc(u.id)}">${uArm === u.id ? '한 번 더 누르면 삭제' : '삭제'}</button></div></div>`).join('') || '<p class="mut">사용자가 없어요.</p>';
+    $('userList').innerHTML = users.map((u) => `<div class="urow" data-uid="${esc(u.id)}">${avImg(u.av, true)}<div class="grow"><b>${esc(u.nick)}</b><div class="mut small">글·댓글 ${Number(u.writes) || 0}개 · ${u.hasPin ? 'PIN 있음' : 'PIN 없음'}</div></div><div class="acts"><input inputmode="numeric" maxlength="4" placeholder="새 PIN" data-pin="${esc(u.id)}"><button class="btn sm" type="button" data-setpin="${esc(u.id)}">PIN 정하기</button><button class="btn sm danger${uArm === u.id ? ' arm' : ''}" type="button" data-deluser="${esc(u.id)}">${uArm === u.id ? '한 번 더 누르면 삭제' : '삭제'}</button></div></div>`).join('') || '<p class="mut">사용자가 없어요.</p>';
   }
   $('userList').addEventListener('click', async (e) => {
-    const sp = e.target.closest('[data-setpin]'), du = e.target.closest('[data-deluser]'), mg = e.target.closest('[data-merge]');
+    const sp = e.target.closest('[data-setpin]'), du = e.target.closest('[data-deluser]');
     $('usersErr').textContent = '';
-    if (mg) {
-      const uid = mg.dataset.merge; const sel = $('userList').querySelector(`[data-mergesel="${CSS.escape(uid)}"]`);
-      const into = sel && sel.value;
-      if (!into) { $('usersErr').textContent = '합칠 계정을 먼저 골라 주세요. 이 계정의 글·댓글이 고른 계정으로 옮겨지고, 이 계정은 사라져요.'; return; }
-      if (mArm !== uid) { mArm = uid; renderUsers(); const s2 = $('userList').querySelector(`[data-mergesel="${CSS.escape(uid)}"]`); if (s2) s2.value = into; return; }
-      mArm = null;
-      try { await api('/admin/users/' + encodeURIComponent(uid) + '/merge', { method: 'POST', body: JSON.stringify({ into }) }); note('계정을 합쳤어요.'); await loadUsers(); }
-      catch (err) { $('usersErr').textContent = err.message; renderUsers(); }
-      return;
-    }
     if (sp) {
       const uid = sp.dataset.setpin; const inp = $('userList').querySelector(`[data-pin="${CSS.escape(uid)}"]`);
       const pin = (inp && inp.value.trim()) || '';
