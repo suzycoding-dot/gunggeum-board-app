@@ -94,3 +94,4 @@ h1 a{color:#fff;text-decoration:none;display:flex;align-items:center;gap:10px}
 footer{text-align:center;margin-top:44px}
 footer a{text-decoration:none}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+#back{color:#fff;margin-bottom:6px}
