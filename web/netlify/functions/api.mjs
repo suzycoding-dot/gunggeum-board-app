@@ -154,6 +154,14 @@ async function deleteUser(s, uid, doc, withPosts) {
     for (const b of cs) { const c = await s.get(b.key, { type: "json" }); if (c && c.author === uid) await s.delete(b.key); }
   }
   await s.delete("users/" + uid);
+  // 같은 닉네임을 쓰는 다른 사용자가 남아 있으면 그 사람이 이 닉네임으로 로그인할 수 있게 넘겨줘요
+  if (!(await s.get(nk))) {
+    const { blobs: us } = await s.list({ prefix: "users/" });
+    for (const b2 of us) {
+      const o = await s.get(b2.key, { type: "json" });
+      if (o && String(o.nick).toLowerCase() === String(doc.nick).toLowerCase()) { await s.set(nk, b2.key.slice(6)); break; }
+    }
+  }
 }
 
 export default async (req) => {
