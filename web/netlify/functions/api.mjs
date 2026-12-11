@@ -68,6 +68,45 @@ async function claimNick(s, nick, uid) {
   return true;
 }
 
+
+// ---- 예전 형식(post/<id>, users, index) 글을 새 형식으로 한 번 옮기기 ----
+// 원본은 지우지 않아요. 이미 옮긴 항목은 다시 덮어쓰지 않아요.
+async function migrateLegacy(s) {
+  if (await s.get("meta/migrated-v1")) return;
+  const legacyUsers = (await s.get("users", { type: "json" }))?.byId || {};
+  const nickOf = (id) => legacyUsers[id]?.nickname || "익명";
+  for (const [id, u] of Object.entries(legacyUsers)) {
+    if (!u || !u.nickname) continue;
+    if (!(await s.get("users/" + id))) await s.setJSON("users/" + id, { nick: u.nickname, at: u.createdAt || Date.now() });
+    if (u.tokenHash && !(await s.get("tokens/" + u.tokenHash))) await s.set("tokens/" + u.tokenHash, id);
+    const nk = "nicks/" + sha(String(u.nickname).toLowerCase());
+    if (!(await s.get(nk))) await s.set(nk, id);
+  }
+  let latest = (await s.get("meta/latest", { type: "json" }))?.at || 0;
+  const { blobs } = await s.list({ prefix: "post/" });
+  for (const b of blobs) {
+    const p = await s.get(b.key, { type: "json" });
+    if (!p || !p.id) continue;
+    if (!(await s.get("posts/" + p.id))) {
+      await s.setJSON("posts/" + p.id, {
+        id: p.id, title: String(p.title || "(제목 없음)").slice(0, 100), body: String(p.body || "").slice(0, 4000),
+        author: p.authorId || "", nick: nickOf(p.authorId), at: p.createdAt || 0,
+      });
+    }
+    latest = Math.max(latest, p.createdAt || 0);
+    for (const c of p.comments || []) {
+      if (!c || !c.id) continue;
+      const ck = "comments/" + p.id + "/" + c.id;
+      if (!(await s.get(ck))) {
+        await s.setJSON(ck, { id: c.id, postId: p.id, text: String(c.body || "").slice(0, 2000), author: c.authorId || "", nick: nickOf(c.authorId), at: c.createdAt || 0 });
+      }
+      latest = Math.max(latest, c.createdAt || 0);
+    }
+  }
+  if (latest) await s.setJSON("meta/latest", { at: latest });
+  await s.setJSON("meta/migrated-v1", { at: Date.now(), posts: blobs.length });
+}
+
 export default async (req) => {
   const s = store();
   const url = new URL(req.url);
@@ -75,6 +114,8 @@ export default async (req) => {
   const m = req.method;
 
   try {
+    await migrateLegacy(s);
+
     // ---- 앱 배지용: 최신 활동 시각 ----
     if (m === "GET" && parts[0] === "latest") {
       const meta = await s.get("meta/latest", { type: "json" });
