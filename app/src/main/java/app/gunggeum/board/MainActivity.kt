@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.ViewGroup
+import android.view.WindowInsets
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -35,9 +36,21 @@ class MainActivity : Activity() {
                 return true
             }
         }
-        setContentView(FrameLayout(this).apply {
+        val root = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#6B6CFF")) // 상태표시줄 뒤 색 (게시판 상단 띠와 같은 계열)
             addView(web, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        })
+        }
+        // 상태표시줄·내비게이션바·키보드에 가리지 않도록 그만큼 비켜서 그리기
+        if (Build.VERSION.SDK_INT >= 30) {
+            root.setOnApplyWindowInsetsListener { v, insets ->
+                val b = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime() or WindowInsets.Type.displayCutout())
+                v.setPadding(b.left, b.top, b.right, b.bottom)
+                WindowInsets.CONSUMED
+            }
+        }
+        @Suppress("DEPRECATION")
+        window.statusBarColor = Color.parseColor("#6B6CFF")
+        setContentView(root)
         if (savedInstanceState == null) web.loadUrl(Config.SITE_URL) else web.restoreState(savedInstanceState)
 
         BadgeWorker.ensureChannel(this)
