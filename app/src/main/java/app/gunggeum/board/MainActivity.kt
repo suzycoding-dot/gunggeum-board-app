@@ -52,7 +52,7 @@ class MainActivity : Activity() {
         @Suppress("DEPRECATION")
         window.statusBarColor = Color.parseColor("#6B6CFF")
         setContentView(root)
-        if (savedInstanceState == null) web.loadUrl(Config.SITE_URL) else web.restoreState(savedInstanceState)
+        if (savedInstanceState == null) web.loadUrl(urlFor(intent)) else web.restoreState(savedInstanceState)
 
         BadgeWorker.ensureChannel(this)
         BadgeWorker.schedule(this)
@@ -63,13 +63,26 @@ class MainActivity : Activity() {
         updater.checkOnce()   // 새 버전이 있으면 업데이트할지 물어봐요
     }
 
+    /** 알림에서 열렸으면 그 질문 주소, 아니면 첫 화면 */
+    private fun urlFor(i: Intent?): String {
+        val id = i?.getStringExtra(BadgeWorker.EXTRA_POST).orEmpty()
+        return if (id.matches(Regex("^[A-Za-z0-9]{1,60}$"))) Config.SITE_URL + "#/q/" + id else Config.SITE_URL
+    }
+
+    // 앱이 이미 열려 있을 때 알림을 누른 경우
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (!intent.getStringExtra(BadgeWorker.EXTRA_POST).isNullOrEmpty()) web.loadUrl(urlFor(intent))
+    }
+
     override fun onResume() {
         super.onResume()
         updater.onResume()
         // 앱을 열면 NEW 표시를 지우고, 지금까지 본 것으로 기록
         BadgeWorker.clear(this)
         Thread {
-            val latest = Latest.fetch() ?: return@Thread
+            val latest = Latest.fetch()?.at ?: return@Thread
             val prefs = getSharedPreferences(Config.PREFS, Context.MODE_PRIVATE)
             prefs.edit().putLong(Config.KEY_SEEN, latest).putLong(Config.KEY_NOTIFIED, latest).apply()
         }.start()

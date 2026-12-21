@@ -52,8 +52,9 @@ async function rateOk(s, key, limit) {
   return true;
 }
 
-async function touch(s) {
-  await s.setJSON("meta/latest", { at: Date.now() });
+// 마지막 활동(새 글·댓글)이 어느 질문에서 있었는지 기록 — 앱 알림을 누르면 그 질문으로 가요
+async function touch(s, postId, kind) {
+  await s.setJSON("meta/latest", { at: Date.now(), postId: postId || "", kind: kind || "" });
 }
 
 // 프로필 이미지 1~12번. 고르지 않은 사람은 계정 id로 하나가 정해져요.
@@ -196,7 +197,7 @@ export default async (req) => {
       const meta = await s.get("meta/latest", { type: "json" });
       const { blobs: p } = await s.list({ prefix: "posts/" });
       const { blobs: c } = await s.list({ prefix: "comments/" });
-      return json({ latest: meta?.at || 0, count: p.length + c.length }, 200, { "access-control-allow-origin": "*" });
+      return json({ latest: meta?.at || 0, count: p.length + c.length, postId: meta?.postId || "", kind: meta?.kind || "" }, 200, { "access-control-allow-origin": "*" });
     }
 
     // ---- 가입 / 내 정보 / 닉네임 변경 ----
@@ -385,7 +386,7 @@ export default async (req) => {
       if (!title) return fail("제목을 적어 주세요.");
       const p = { id: newId(), title, body: text, author: u.id, nick: u.nick, at: Date.now() };
       await s.setJSON("posts/" + p.id, p);
-      await touch(s);
+      await touch(s, p.id, "post");
       return json(p, 201);
     }
 
@@ -400,7 +401,7 @@ export default async (req) => {
       if (!text) return fail("댓글 내용을 적어 주세요.");
       const c = { id: newId(), postId: p.id, text, author: u.id, nick: u.nick, at: Date.now() };
       await s.setJSON("comments/" + p.id + "/" + c.id, c);
-      await touch(s);
+      await touch(s, p.id, "comment");
       return json(c, 201);
     }
 
