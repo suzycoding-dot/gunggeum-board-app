@@ -1,6 +1,7 @@
 package app.gunggeum.board
 
 import android.app.Activity
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -8,17 +9,27 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.MediaStore
 import android.view.ViewGroup
 import android.view.WindowInsets
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import androidx.core.content.FileProvider
+import java.io.File
 
 class MainActivity : Activity() {
     private lateinit var web: WebView
     private val updater by lazy { Updater(this) }
+
+    // 게시판에서 '사진 넣기'를 누르면 갤러리/카메라를 열고, 고른 사진을 게시판에 돌려줘요
+    private var fileCallback: ValueCallback<Array<Uri>>? = null
+    private var cameraFile: File? = null
+    private var cameraUri: Uri? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -35,6 +46,13 @@ class MainActivity : Activity() {
                 if (host.endsWith("gunggeumhaeyo-board.netlify.app")) return false
                 startActivity(Intent(Intent.ACTION_VIEW, req.url)) // 바깥 링크는 브라우저로
                 return true
+            }
+        }
+        web.webChromeClient = object : WebChromeClient() {
+            override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<Uri>>, params: WebChromeClient.FileChooserParams): Boolean {
+                fileCallback?.onReceiveValue(null)
+                fileCallback = callback
+                return openPhotoPicker(params.mode == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE)
             }
         }
         val root = FrameLayout(this).apply {
@@ -61,6 +79,54 @@ class MainActivity : Activity() {
             requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1)
         }
         updater.checkOnce()   // 새 버전이 있으면 업데이트할지 물어봐요
+    }
+
+    /** 갤러리에서 고르기 + 카메라로 찍기를 함께 보여 줘요 */
+    private fun openPhotoPicker(multiple: Boolean): Boolean {
+        val pick = Intent(Intent.ACTION_GET_CONTENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "image/*"
+            if (multiple) putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+        }
+        val chooser = Intent.createChooser(pick, "사진 고르기")
+        cameraFile = null; cameraUri = null
+        try {
+            val dir = File(cacheDir, "camera").apply { mkdirs() }
+            dir.listFiles()?.forEach { it.delete() }   // 지난번에 찍은 사진은 이미 올라갔으니 지워요
+            val f = File(dir, "photo_" + System.currentTimeMillis() + ".jpg")
+            val u = FileProvider.getUriForFile(this, "$packageName.files", f)
+            val cam = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+                putExtra(MediaStore.EXTRA_OUTPUT, u)
+                clipData = ClipData.newRawUri("photo", u)
+                addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            cameraFile = f; cameraUri = u
+            chooser.putExtra(Intent.EXTRA_INITIAL_INTENTS, arrayOf(cam))
+        } catch (_: Exception) { /* 카메라 없이 갤러리만 보여 줘요 */ }
+        return try {
+            startActivityForResult(chooser, REQ_PHOTO)
+            true
+        } catch (_: Exception) {
+            fileCallback = null
+            false
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode != REQ_PHOTO) { super.onActivityResult(requestCode, resultCode, data); return }
+        val cb = fileCallback ?: return
+        fileCallback = null
+        val picked = mutableListOf<Uri>()
+        if (resultCode == RESULT_OK) {
+            val clip = data?.clipData
+            if (clip != null) for (i in 0 until clip.itemCount) clip.getItemAt(i).uri?.let { picked.add(it) }
+            if (picked.isEmpty()) data?.data?.let { picked.add(it) }
+            if (picked.isEmpty()) {
+                val f = cameraFile; val u = cameraUri
+                if (f != null && u != null && f.exists() && f.length() > 0) picked.add(u)
+            }
+        }
+        cb.onReceiveValue(if (picked.isEmpty()) null else picked.toTypedArray())
     }
 
     /** 알림에서 열렸으면 그 질문 주소, 아니면 첫 화면 */
@@ -92,6 +158,8 @@ class MainActivity : Activity() {
         super.onSaveInstanceState(outState)
         web.saveState(outState)
     }
+
+    companion object { private const val REQ_PHOTO = 4201 }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {

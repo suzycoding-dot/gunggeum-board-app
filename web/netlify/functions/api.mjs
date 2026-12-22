@@ -1,10 +1,12 @@
 // 궁금해요 게시판 API — Netlify Functions + Netlify Blobs
 import { getStore, listStores } from "@netlify/blobs";
+import { purgeCache } from "@netlify/cache";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 
 export const config = { path: "/api/*" };
 
 const store = () => getStore({ name: "board", consistency: "strong" });
+const imgStore = () => getStore({ name: "board-images", consistency: "strong" });
 const json = (data, status = 200, extra = {}) =>
   new Response(JSON.stringify(data), {
     status,
@@ -71,6 +73,51 @@ async function avatarMap(s, ids) {
 }
 const validPin = (p) => /^[0-9]{4}$/.test(String(p || ""));
 const pinHash = (uid, pin) => sha("pin:" + uid + ":" + pin);
+
+// ---- 사진 ----
+// 화면에서 줄인 사진(base64)을 받아 따로 저장하고, 글·댓글에는 사진 id만 적어요.
+const IMG_MAX_BYTES = 1_000_000;          // 사진 한 장 최대 1MB (화면에서 보통 200~400KB로 줄여서 보내요)
+const IMG_LIMIT = { post: 4, comment: 2 };
+const validId = (x) => /^[a-z0-9]{1,60}$/i.test(String(x || ""));
+function imageType(buf) {
+  if (buf.length > 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return "image/jpeg";
+  if (buf.length > 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return "image/png";
+  if (buf.length > 12 && buf.toString("ascii", 0, 4) === "RIFF" && buf.toString("ascii", 8, 12) === "WEBP") return "image/webp";
+  return null;
+}
+// 받은 사진을 검사해요. 잘못된 게 있으면 아무것도 저장하지 않고 오류를 돌려줘요.
+function parseImages(list, kind) {
+  if (list == null) return { bufs: [] };
+  if (!Array.isArray(list)) return { error: "사진 형식이 잘못됐어요." };
+  if (list.length > IMG_LIMIT[kind]) return { error: `사진은 ${IMG_LIMIT[kind]}장까지 올릴 수 있어요.` };
+  const bufs = [];
+  for (const item of list) {
+    const b64 = String(item || "").replace(/^data:[^,]*,/, "");
+    if (!b64 || b64.length > IMG_MAX_BYTES * 1.4) return { error: "사진이 너무 커요. 다른 사진으로 해 주세요." };
+    const buf = Buffer.from(b64, "base64");
+    const type = imageType(buf);
+    if (!type || buf.length > IMG_MAX_BYTES) return { error: "올릴 수 없는 사진이에요. 다른 사진으로 해 주세요." };
+    bufs.push({ buf, type });
+  }
+  return { bufs };
+}
+async function saveImages(bufs, uid) {
+  const st = imgStore(), ids = [];
+  for (const { buf, type } of bufs) {
+    const id = newId();
+    await st.set("img/" + id, buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.length), { metadata: { type, author: uid, at: Date.now() } });
+    ids.push(id);
+  }
+  return ids;
+}
+// 글·댓글을 지울 때 그 사진도 지우고, CDN에 남은 사본도 비워요.
+async function dropImages(ids) {
+  const list = (Array.isArray(ids) ? ids : []).filter(validId);
+  if (!list.length) return;
+  const st = imgStore();
+  await Promise.all(list.map((id) => st.delete("img/" + id)));
+  try { await purgeCache({ tags: list.map((id) => "img-" + id) }); } catch (e) { console.error("purge failed", e && e.message); }
+}
 
 async function issueToken(s, uid) {
   const token = randomBytes(24).toString("hex");
@@ -165,12 +212,13 @@ async function deleteUser(s, uid, doc, withPosts) {
       const p = await s.get(b.key, { type: "json" });
       if (p && p.author === uid) {
         const { blobs: cs } = await s.list({ prefix: "comments/" + p.id + "/" });
-        for (const c of cs) await s.delete(c.key);
+        for (const c of cs) { const cd = await s.get(c.key, { type: "json" }); if (cd) await dropImages(cd.images); await s.delete(c.key); }
+        await dropImages(p.images);
         await s.delete(b.key);
       }
     }
     const { blobs: cs } = await s.list({ prefix: "comments/" });
-    for (const b of cs) { const c = await s.get(b.key, { type: "json" }); if (c && c.author === uid) await s.delete(b.key); }
+    for (const b of cs) { const c = await s.get(b.key, { type: "json" }); if (c && c.author === uid) { await dropImages(c.images); await s.delete(b.key); } }
   }
   await s.delete("users/" + uid);
   // 같은 닉네임을 쓰는 다른 사용자가 남아 있으면 그 사람이 이 닉네임으로 로그인할 수 있게 넘겨줘요
@@ -190,6 +238,25 @@ export default async (req) => {
   const m = req.method;
 
   try {
+    // ---- 사진 보기 ----
+    if (m === "GET" && parts[0] === "img" && parts.length === 2) {
+      if (!validId(parts[1])) return fail("없는 사진이에요.", 404);
+      const e = await imgStore().getWithMetadata("img/" + parts[1], { type: "arrayBuffer" });
+      if (!e || !e.data) return new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } });
+      const type = ["image/jpeg", "image/png", "image/webp"].includes(e.metadata && e.metadata.type) ? e.metadata.type : "image/jpeg";
+      return new Response(e.data, {
+        status: 200,
+        headers: {
+          "content-type": type,
+          "cache-control": "public, max-age=86400",
+          "netlify-cdn-cache-control": "public, durable, max-age=2592000",
+          "netlify-cache-tag": "img-" + parts[1],
+          "x-content-type-options": "nosniff",
+          "content-security-policy": "default-src 'none'",
+        },
+      });
+    }
+
     await migrateLegacy(s);
 
     // ---- 앱 배지용: 최신 활동 시각 ----
@@ -384,7 +451,10 @@ export default async (req) => {
       const title = clean(b.title, 100).replace(/\n/g, " ");
       const text = clean(b.body, 4000);
       if (!title) return fail("제목을 적어 주세요.");
+      const imgs = parseImages(b.images, "post");
+      if (imgs.error) return fail(imgs.error);
       const p = { id: newId(), title, body: text, author: u.id, nick: u.nick, at: Date.now() };
+      if (imgs.bufs.length) p.images = await saveImages(imgs.bufs, u.id);
       await s.setJSON("posts/" + p.id, p);
       await touch(s, p.id, "post");
       return json(p, 201);
@@ -397,9 +467,13 @@ export default async (req) => {
       if (!(await rateOk(s, "w-" + u.id, 10))) return fail("너무 빨리 올리고 있어요. 1분 뒤에 다시 해 주세요.", 429);
       const p = await s.get("posts/" + parts[1], { type: "json" });
       if (!p) return fail("삭제되었거나 없는 질문이에요.", 404);
-      const text = clean((await body(req)).text, 2000);
-      if (!text) return fail("댓글 내용을 적어 주세요.");
+      const cb = await body(req);
+      const text = clean(cb.text, 2000);
+      const imgs = parseImages(cb.images, "comment");
+      if (imgs.error) return fail(imgs.error);
+      if (!text && !imgs.bufs.length) return fail("댓글 내용을 적어 주세요.");
       const c = { id: newId(), postId: p.id, text, author: u.id, nick: u.nick, at: Date.now() };
+      if (imgs.bufs.length) c.images = await saveImages(imgs.bufs, u.id);
       await s.setJSON("comments/" + p.id + "/" + c.id, c);
       await touch(s, p.id, "comment");
       return json(c, 201);
@@ -431,8 +505,10 @@ export default async (req) => {
       const u = await me(req, s);
       if (!(isAdmin(req) || (u && u.id === p.author))) return fail("지울 권한이 없어요.", 403);
       const { blobs } = await s.list({ prefix: "comments/" + p.id + "/" });
+      const cdocs = (await Promise.all(blobs.map((b) => s.get(b.key, { type: "json" })))).filter(Boolean);
       await Promise.all(blobs.map((b) => s.delete(b.key)));
       await s.delete("posts/" + p.id);
+      await dropImages([...(p.images || []), ...cdocs.flatMap((c) => c.images || [])]);
       return json({ ok: true });
     }
 
@@ -444,6 +520,7 @@ export default async (req) => {
       const u = await me(req, s);
       if (!(isAdmin(req) || (u && u.id === c.author))) return fail("지울 권한이 없어요.", 403);
       await s.delete(key);
+      await dropImages(c.images);
       return json({ ok: true });
     }
 

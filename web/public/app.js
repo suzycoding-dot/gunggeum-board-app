@@ -20,6 +20,67 @@
   const likeBtn = (data, liked, n, sm) => `<button class="like${liked ? ' on' : ''}${sm ? ' sm' : ''}" type="button" ${data} aria-pressed="${liked}" aria-label="좋아요 ${n}"><span class="e">👍</span>${n || ''}</button>`;
   const note = (msg) => { const n = $('note'); n.textContent = msg; n.hidden = !msg; if (msg) setTimeout(() => { n.hidden = true; }, 6000); };
 
+  // ---------- 사진 ----------
+  const imgIds = (x) => (Array.isArray(x && x.images) ? x.images : []).filter((id) => /^[a-z0-9]{1,60}$/i.test(String(id)));
+  const photosHtml = (ids) => ids.length ? `<div class="photos n${Math.min(ids.length, 4)}">${ids.map((id) => `<a href="/api/img/${esc(id)}" data-zoom="${esc(id)}"><img src="/api/img/${esc(id)}" alt="첨부 사진" loading="lazy"></a>`).join('')}</div>` : '';
+  // 올리기 전에 휴대폰 사진을 긴 쪽 1280px JPEG로 줄여요 (보통 200~400KB)
+  function loadImage(file) {
+    return new Promise((ok, no) => {
+      const url = URL.createObjectURL(file); const img = new Image();
+      img.onload = () => { URL.revokeObjectURL(url); ok(img); };
+      img.onerror = () => { URL.revokeObjectURL(url); no(new Error('이 사진은 열 수 없어요. 다른 사진으로 해 주세요.')); };
+      img.src = url;
+    });
+  }
+  const toBlob = (c, q) => new Promise((ok) => c.toBlob(ok, 'image/jpeg', q));
+  async function shrink(file) {
+    if (!file || !/^image\//.test(file.type || 'image/')) throw new Error('사진 파일만 올릴 수 있어요.');
+    const img = await loadImage(file);
+    let max = 1280, q = 0.82, blob = null;
+    for (let i = 0; i < 4; i++) {
+      const r = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+      const c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(img.naturalWidth * r)); c.height = Math.max(1, Math.round(img.naturalHeight * r));
+      const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
+      blob = await toBlob(c, q);
+      if (blob && blob.size <= 600 * 1024) break;
+      max = Math.round(max * 0.8); q = Math.max(0.6, q - 0.08);
+    }
+    if (!blob || blob.size > 950 * 1024) throw new Error('사진을 줄이지 못했어요. 다른 사진으로 해 주세요.');
+    const b64 = await new Promise((ok, no) => { const fr = new FileReader(); fr.onload = () => ok(String(fr.result).split(',')[1] || ''); fr.onerror = () => no(new Error('사진을 읽지 못했어요.')); fr.readAsDataURL(blob); });
+    return { b64, url: URL.createObjectURL(blob) };
+  }
+  // 사진 고르기 칸 하나(질문용·댓글용)
+  function picker({ input, button, box, err, max }) {
+    const items = []; let busy = 0;
+    const render = () => {
+      box.innerHTML = items.map((it, i) => `<div class="th${it.url ? '' : ' busy'}">${it.url ? `<img src="${it.url}" alt="">` : ''}<button class="rm" type="button" data-rm="${i}" aria-label="사진 빼기">✕</button></div>`).join('');
+      button.disabled = items.length >= max;
+    };
+    button.addEventListener('click', () => { err.textContent = ''; input.click(); });
+    input.addEventListener('change', async () => {
+      const files = [...input.files]; input.value = '';
+      const room = max - items.length;
+      if (files.length > room) err.textContent = `사진은 ${max}장까지 넣을 수 있어요.`;
+      for (const f of files.slice(0, Math.max(0, room))) {
+        const it = { url: '', b64: '' }; items.push(it); render(); busy++;
+        try { const r = await shrink(f); it.url = r.url; it.b64 = r.b64; }
+        catch (e) { items.splice(items.indexOf(it), 1); err.textContent = e.message; }
+        finally { busy--; render(); }
+      }
+    });
+    box.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-rm]'); if (!b) return;
+      const [it] = items.splice(Number(b.dataset.rm), 1); if (it && it.url) URL.revokeObjectURL(it.url); render();
+    });
+    return {
+      get busy() { return busy > 0; },
+      get count() { return items.length; },
+      data: () => items.filter((it) => it.b64).map((it) => it.b64),
+      clear() { items.splice(0).forEach((it) => it.url && URL.revokeObjectURL(it.url)); render(); },
+    };
+  }
+
   const TOKEN_KEY = 'ggb_token';
   const ADMIN_KEY = 'ggb_admin';
   const ls = {
@@ -62,7 +123,7 @@
     if (!state.me) { openGate(); return; }
     if (h === 'me') { openMine(); return; }
     if (h === 'ask') { show('ask'); setTimeout(() => $('askT').focus(), 30); return; }
-    if (h.startsWith('q/')) { show('detail'); state.delArm = null; await loadDetail(h.slice(2)); return; }
+    if (h.startsWith('q/')) { show('detail'); state.delArm = null; if (!state.detail || !state.detail.post || state.detail.post.id !== h.slice(2)) { cPics.clear(); $('cErr').textContent = ''; } await loadDetail(h.slice(2)); return; }
     show('board'); renderBoard(); loadPosts();
   }
   window.addEventListener('hashchange', route);
@@ -86,7 +147,7 @@
       : '';
     $('list').innerHTML = rows.map((p) => {
       const likes = Array.isArray(p.likedBy) ? p.likedBy.length : 0;
-      return `<button class="item" type="button" data-id="${esc(p.id)}" style="--c:${colorOf(p.nick)}">${avImg(p.av)}<span class="grow"><h3>${esc(p.title)}</h3><span class="meta"><span>${esc(p.nick)}</span><span>· ${esc(ago(p.at))}</span><span class="chip cc">💬 ${Number(p.comments) || 0}</span>${likes ? `<span class="chip cl">👍 ${likes}</span>` : ''}</span></span></button>`;
+      return `<button class="item" type="button" data-id="${esc(p.id)}" style="--c:${colorOf(p.nick)}">${avImg(p.av)}<span class="grow"><h3>${esc(p.title)}</h3><span class="meta"><span>${esc(p.nick)}</span><span>· ${esc(ago(p.at))}</span><span class="chip cc">💬 ${Number(p.comments) || 0}</span>${likes ? `<span class="chip cl">👍 ${likes}</span>` : ''}${imgIds(p).length ? `<span class="chip cp">📷 ${imgIds(p).length}</span>` : ''}</span></span></button>`;
     }).join('');
     $('empty').hidden = all.length > 0;
     $('empty').innerHTML = state.posts.length ? '<span class="big">🔎</span>검색 결과가 없어요.' : '<span class="big">🌱</span>아직 질문이 없어요. 첫 질문을 올려 보세요!';
@@ -114,7 +175,7 @@
     $('post').style.setProperty('--c', colorOf(p.nick));
     $('dT').textContent = p.title;
     $('dMeta').innerHTML = `${avImg(p.av, true)}<b style="color:var(--ink)">${esc(p.nick)}</b><span>· ${esc(ago(p.at))}</span>`;
-    $('dB').innerHTML = linkify(p.body);
+    $('dB').innerHTML = linkify(p.body) + photosHtml(imgIds(p));
     const k = 'p:' + p.id;
     const delP = (p.author === myId || adm) ? `<button class="link del" type="button" data-del="${esc(k)}">${state.delArm === k ? '한 번 더 누르면 삭제' : '질문 삭제'}</button>` : '<span></span>';
     $('dAct').innerHTML = likeBtn(`data-like="${esc(p.id)}"`, pl.includes(myId), pl.length) + delP;
@@ -123,10 +184,12 @@
       const ck = 'c:' + c.postId + ':' + c.id;
       const cl = Array.isArray(c.likedBy) ? c.likedBy : [];
       const del = (c.author === myId || adm) ? `<button class="link del" type="button" data-del="${esc(ck)}">${state.delArm === ck ? '한 번 더 누르면 삭제' : '삭제'}</button>` : '<span></span>';
-      return `<div class="cm">${avImg(c.av, true)}<div class="grow"><div class="meta"><b>${esc(c.nick)}</b><span>· ${esc(ago(c.at))}</span></div><div class="txt">${linkify(c.text)}</div><div class="cm-foot">${likeBtn(`data-like="${esc(c.postId)}" data-cid="${esc(c.id)}"`, cl.includes(myId), cl.length, true)}${del}</div></div></div>`;
+      return `<div class="cm">${avImg(c.av, true)}<div class="grow"><div class="meta"><b>${esc(c.nick)}</b><span>· ${esc(ago(c.at))}</span></div>${c.text ? `<div class="txt">${linkify(c.text)}</div>` : ''}${photosHtml(imgIds(c))}<div class="cm-foot">${likeBtn(`data-like="${esc(c.postId)}" data-cid="${esc(c.id)}"`, cl.includes(myId), cl.length, true)}${del}</div></div></div>`;
     }).join('') || '<p class="mut" style="padding:0 4px">첫 댓글을 남겨 보세요. 🙌</p>';
   }
   $('detail').addEventListener('click', async (e) => {
+    const zb = e.target.closest('[data-zoom]');
+    if (zb) { e.preventDefault(); $('zoomImg').src = '/api/img/' + encodeURIComponent(zb.dataset.zoom); $('zoom').hidden = false; return; }
     const lb = e.target.closest('[data-like]');
     if (lb) {
       if (lb.disabled) return;
@@ -153,23 +216,29 @@
   $('back').addEventListener('click', () => go(''));
 
   // ---------- 질문하기 / 댓글 ----------
-  $('askBtn').addEventListener('click', () => { $('askT').value = ''; $('askB').value = ''; $('askErr').textContent = ''; go('ask'); });
+  const askPics = picker({ input: $('askFile'), button: $('askPick'), box: $('askPh'), err: $('askErr'), max: 4 });
+  const cPics = picker({ input: $('cFile'), button: $('cPick'), box: $('cPh'), err: $('cErr'), max: 2 });
+  $('zoom').addEventListener('click', () => { $('zoom').hidden = true; $('zoomImg').removeAttribute('src'); });
+  $('askBtn').addEventListener('click', () => { $('askT').value = ''; $('askB').value = ''; $('askErr').textContent = ''; askPics.clear(); go('ask'); });
   $('askCancel').addEventListener('click', () => go(''));
   $('askForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     const title = $('askT').value.trim(), body = $('askB').value.trim();
     if (!title) { $('askErr').textContent = '제목을 적어 주세요.'; return; }
+    if (askPics.busy) { $('askErr').textContent = '사진을 준비하고 있어요. 잠깐만 기다려 주세요.'; return; }
     $('askSave').disabled = true; $('askErr').textContent = '';
-    try { const p = await api('/posts', { method: 'POST', body: JSON.stringify({ title, body }) }); go('q/' + p.id); }
+    try { const p = await api('/posts', { method: 'POST', body: JSON.stringify({ title, body, images: askPics.data() }) }); askPics.clear(); go('q/' + p.id); }
     catch (err) { $('askErr').textContent = err.message; }
     finally { $('askSave').disabled = false; }
   });
   $('cForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     const text = $('cIn').value.trim(); const pid = state.detail && state.detail.post && state.detail.post.id;
-    if (!text || !pid) return;
+    if (!pid) return;
+    if (cPics.busy) { $('cErr').textContent = '사진을 준비하고 있어요. 잠깐만 기다려 주세요.'; return; }
+    if (!text && !cPics.count) { $('cErr').textContent = '댓글 내용을 적거나 사진을 넣어 주세요.'; return; }
     $('cSave').disabled = true; $('cErr').textContent = '';
-    try { await api('/posts/' + encodeURIComponent(pid) + '/comments', { method: 'POST', body: JSON.stringify({ text }) }); $('cIn').value = ''; await loadDetail(pid); }
+    try { await api('/posts/' + encodeURIComponent(pid) + '/comments', { method: 'POST', body: JSON.stringify({ text, images: cPics.data() }) }); $('cIn').value = ''; cPics.clear(); await loadDetail(pid); }
     catch (err) { $('cErr').textContent = err.message; }
     finally { $('cSave').disabled = false; }
   });
@@ -302,7 +371,7 @@
     setInterval(() => {
       if (document.hidden) return;
       if (state.view === 'board') loadPosts();
-      else if (state.view === 'detail' && state.detail && state.detail.post && !$('cIn').value) loadDetail(state.detail.post.id);
+      else if (state.view === 'detail' && state.detail && state.detail.post && !$('cIn').value && !cPics.count) loadDetail(state.detail.post.id);
     }, 10000);
   }
   start();
