@@ -119,6 +119,21 @@ async function dropImages(ids) {
   try { await purgeCache({ tags: list.map((id) => "img-" + id) }); } catch (e) { console.error("purge failed", e && e.message); }
 }
 
+// ---- 즐겨찾기 ⭐ / 읽은 사람 👀 ----
+// 글 내용과 따로 저장해요: favs/<사용자>/<글>, views/<글>/<사용자>
+// 읽은 사람은 한 사람당 한 번만 세고, 글쓴이 본인은 세지 않아요.
+const validPostId = (x) => /^[a-z0-9_-]{1,60}$/i.test(String(x || ""));
+async function favSet(s, uid) {
+  if (!uid) return new Set();
+  const { blobs } = await s.list({ prefix: "favs/" + uid + "/" });
+  return new Set(blobs.map((b) => b.key.split("/")[2]));
+}
+// 글을 지울 때 그 글의 읽음 기록과 즐겨찾기도 지워요.
+async function dropMarks(s, pid) {
+  const [{ blobs: vs }, { blobs: fs }] = await Promise.all([s.list({ prefix: "views/" + pid + "/" }), s.list({ prefix: "favs/" })]);
+  await Promise.all([...vs, ...fs.filter((b) => b.key.split("/")[2] === pid)].map((b) => s.delete(b.key)));
+}
+
 async function issueToken(s, uid) {
   const token = randomBytes(24).toString("hex");
   await s.set("tokens/" + sha(token), uid);
@@ -215,11 +230,14 @@ async function deleteUser(s, uid, doc, withPosts) {
         for (const c of cs) { const cd = await s.get(c.key, { type: "json" }); if (cd) await dropImages(cd.images); await s.delete(c.key); }
         await dropImages(p.images);
         await s.delete(b.key);
+        await dropMarks(s, p.id);
       }
     }
     const { blobs: cs } = await s.list({ prefix: "comments/" });
     for (const b of cs) { const c = await s.get(b.key, { type: "json" }); if (c && c.author === uid) { await dropImages(c.images); await s.delete(b.key); } }
   }
+  const { blobs: favs } = await s.list({ prefix: "favs/" + uid + "/" });
+  await Promise.all(favs.map((b) => s.delete(b.key)));
   await s.delete("users/" + uid);
   // 같은 닉네임을 쓰는 다른 사용자가 남아 있으면 그 사람이 이 닉네임으로 로그인할 수 있게 넘겨줘요
   if (!(await s.get(nk))) {
@@ -420,14 +438,16 @@ export default async (req) => {
 
     // ---- 질문 목록 ----
     if (m === "GET" && parts[0] === "posts" && parts.length === 1) {
-      const { blobs } = await s.list({ prefix: "posts/" });
-      const { blobs: cs } = await s.list({ prefix: "comments/" });
-      const counts = {};
-      for (const b of cs) { const pid = b.key.split("/")[1]; counts[pid] = (counts[pid] || 0) + 1; }
+      const [{ blobs }, { blobs: cs }, { blobs: vs }, favs] = await Promise.all([
+        s.list({ prefix: "posts/" }), s.list({ prefix: "comments/" }), s.list({ prefix: "views/" }),
+        me(req, s).then((u) => favSet(s, u && u.id)),
+      ]);
+      const tally = (bs) => { const o = {}; for (const b of bs) { const pid = b.key.split("/")[1]; o[pid] = (o[pid] || 0) + 1; } return o; };
+      const counts = tally(cs), views = tally(vs);
       const posts = (await Promise.all(blobs.map((b) => s.get(b.key, { type: "json" })))).filter(Boolean);
       posts.sort((a, b) => b.at - a.at);
       const am = await avatarMap(s, posts.map((p) => p.author));
-      return json(posts.map((p) => ({ ...p, nick: (am[p.author] && am[p.author].nick) || p.nick, av: am[p.author] ? am[p.author].av : 1, comments: counts[p.id] || 0 })));
+      return json(posts.map((p) => ({ ...p, nick: (am[p.author] && am[p.author].nick) || p.nick, av: am[p.author] ? am[p.author].av : 1, comments: counts[p.id] || 0, views: views[p.id] || 0, fav: favs.has(p.id) })));
     }
 
     // ---- 질문 하나 + 댓글 ----
@@ -439,7 +459,14 @@ export default async (req) => {
       comments.sort((a, b) => a.at - b.at);
       const am = await avatarMap(s, [p.author, ...comments.map((c) => c.author)]);
       const fix = (x) => ({ ...x, nick: (am[x.author] && am[x.author].nick) || x.nick, av: am[x.author] ? am[x.author].av : 1 });
-      return json({ post: fix(p), comments: comments.map(fix) });
+      const [u, { blobs: vs }] = await Promise.all([me(req, s), s.list({ prefix: "views/" + p.id + "/" })]);
+      let views = vs.length, fav = false;
+      if (u) {
+        const vk = "views/" + p.id + "/" + u.id;
+        if (u.id !== p.author && !vs.some((b) => b.key === vk)) { await s.set(vk, String(Date.now())); views++; }
+        fav = !!(await s.get("favs/" + u.id + "/" + p.id));
+      }
+      return json({ post: { ...fix(p), views, fav }, comments: comments.map(fix) });
     }
 
     // ---- 질문 올리기 ----
@@ -498,6 +525,21 @@ export default async (req) => {
       return json({ likes: doc.likedBy.length, liked: set.has(u.id) });
     }
 
+    // ---- 즐겨찾기 ⭐ (내 계정에만 저장돼요) ----
+    if (m === "POST" && parts[0] === "fav") {
+      const u = await me(req, s);
+      if (!u) return fail("닉네임을 먼저 정해 주세요.", 401);
+      if (!(await rateOk(s, "fav-" + u.id, 40))) return fail("잠시 후 다시 눌러 주세요.", 429);
+      const b = await body(req);
+      if (!validPostId(b.postId)) return fail("잘못된 요청이에요.");
+      const key = "favs/" + u.id + "/" + b.postId;
+      if (b.on) {
+        if (!(await s.get("posts/" + b.postId))) return fail("삭제되었거나 없는 글이에요.", 404);
+        await s.set(key, String(Date.now()));
+      } else await s.delete(key);
+      return json({ fav: !!b.on });
+    }
+
     // ---- 질문 삭제 (댓글도 함께) ----
     if (m === "DELETE" && parts[0] === "posts" && parts.length === 2) {
       const p = await s.get("posts/" + parts[1], { type: "json" });
@@ -508,6 +550,7 @@ export default async (req) => {
       const cdocs = (await Promise.all(blobs.map((b) => s.get(b.key, { type: "json" })))).filter(Boolean);
       await Promise.all(blobs.map((b) => s.delete(b.key)));
       await s.delete("posts/" + p.id);
+      await dropMarks(s, p.id);
       await dropImages([...(p.images || []), ...cdocs.flatMap((c) => c.images || [])]);
       return json({ ok: true });
     }

@@ -18,6 +18,7 @@
   const avNum = (n) => { n = Number(n); return Number.isInteger(n) && n >= 1 && n <= 12 ? n : 1; };
   const avImg = (n, sm) => `<img class="av${sm ? ' sm' : ''}" src="/avatars/${avNum(n)}.jpg" alt="" loading="lazy">`;
   const likeBtn = (data, liked, n, sm) => `<button class="like${liked ? ' on' : ''}${sm ? ' sm' : ''}" type="button" ${data} aria-pressed="${liked}" aria-label="좋아요 ${n}"><span class="e">👍</span>${n || ''}</button>`;
+  const favBtn = (id, on, cls) => `<button class="fav ${cls}${on ? ' on' : ''}" type="button" data-fav="${esc(id)}" aria-pressed="${!!on}" aria-label="즐겨찾기">${on ? '★' : '☆'}</button>`;
   const note = (msg) => { const n = $('note'); n.textContent = msg; n.hidden = !msg; if (msg) setTimeout(() => { n.hidden = true; }, 6000); };
 
   // ---------- 사진 ----------
@@ -94,6 +95,7 @@
 
   const PER_PAGE = 10;
   let page = 1;
+  let onlyFav = false, favSeq = 0;
   const state = { token: ls.get(TOKEN_KEY), me: null, admin: ss.get(ADMIN_KEY), posts: [], detail: null, view: '', delArm: null };
 
   async function api(path, opts = {}) {
@@ -131,12 +133,14 @@
 
   // ---------- 목록 ----------
   async function loadPosts() {
-    try { state.posts = await api('/posts'); if (state.view === 'board') renderBoard(); }
+    const seq = favSeq;
+    try { const got = await api('/posts'); if (seq !== favSeq) return; state.posts = got; if (state.view === 'board') renderBoard(); }
     catch (e) { if (state.view === 'board') { $('empty').hidden = false; $('empty').textContent = e.message; } }
   }
   function renderBoard() {
     const term = $('q').value.trim().toLowerCase();
-    const all = state.posts.filter((p) => !term || (p.title + ' ' + p.body + ' ' + p.nick).toLowerCase().includes(term));
+    $('tabAll').setAttribute('aria-pressed', !onlyFav); $('tabFav').setAttribute('aria-pressed', onlyFav);
+    const all = state.posts.filter((p) => (!onlyFav || p.fav) && (!term || (p.title + ' ' + p.body + ' ' + p.nick).toLowerCase().includes(term)));
     const pages = Math.max(1, Math.ceil(all.length / PER_PAGE));
     if (page > pages) page = pages;
     const rows = all.slice((page - 1) * PER_PAGE, page * PER_PAGE);
@@ -147,12 +151,22 @@
       : '';
     $('list').innerHTML = rows.map((p) => {
       const likes = Array.isArray(p.likedBy) ? p.likedBy.length : 0;
-      return `<button class="item" type="button" data-id="${esc(p.id)}" style="--c:${colorOf(p.nick)}">${avImg(p.av)}<span class="grow"><h3>${esc(p.title)}</h3><span class="meta"><span>${esc(p.nick)}</span><span>· ${esc(ago(p.at))}</span><span class="chip cc">💬 ${Number(p.comments) || 0}</span>${likes ? `<span class="chip cl">👍 ${likes}</span>` : ''}${imgIds(p).length ? `<span class="chip cp">📷 ${imgIds(p).length}</span>` : ''}</span></span></button>`;
+      return `<div class="item-w"><button class="item" type="button" data-id="${esc(p.id)}" style="--c:${colorOf(p.nick)}">${avImg(p.av)}<span class="grow"><h3>${esc(p.title)}</h3><span class="meta"><span>${esc(p.nick)}</span><span>· ${esc(ago(p.at))}</span><span class="chip cc">💬 ${Number(p.comments) || 0}</span><span class="chip cv" title="읽은 사람">👀 ${Number(p.views) || 0}</span>${likes ? `<span class="chip cl">👍 ${likes}</span>` : ''}${imgIds(p).length ? `<span class="chip cp">📷 ${imgIds(p).length}</span>` : ''}</span></span></button>${favBtn(p.id, p.fav, 'corner')}</div>`;
     }).join('');
     $('empty').hidden = all.length > 0;
-    $('empty').innerHTML = state.posts.length ? '<span class="big">🔎</span>검색 결과가 없어요.' : '<span class="big">🌱</span>아직 질문이 없어요. 첫 질문을 올려 보세요!';
+    $('empty').innerHTML = onlyFav && !term ? '<span class="big">⭐</span>아직 즐겨찾기한 질문이 없어요. 질문 옆의 ☆를 눌러 보세요!' : state.posts.length ? '<span class="big">🔎</span>검색 결과가 없어요.' : '<span class="big">🌱</span>아직 질문이 없어요. 첫 질문을 올려 보세요!';
   }
-  $('list').addEventListener('click', (e) => { const b = e.target.closest('[data-id]'); if (b) go('q/' + b.dataset.id); });
+  // 즐겨찾기 켜고 끄기: 화면을 먼저 바꾸고, 저장하지 못하면 되돌려요
+  async function toggleFav(id) {
+    const lp = state.posts.find((p) => p.id === id), dp = state.detail && state.detail.post && state.detail.post.id === id ? state.detail.post : null;
+    const on = !((state.view === 'detail' ? dp : lp) || {}).fav;
+    const apply = (v) => { favSeq++; for (const p of [lp, dp]) if (p) p.fav = v; if (state.view === 'board') renderBoard(); else if (state.view === 'detail') renderDetail(); };
+    apply(on);
+    try { await api('/fav', { method: 'POST', body: JSON.stringify({ postId: id, on }) }); favSeq++; }
+    catch (err) { apply(!on); note(err.message); }
+  }
+  for (const [id, v] of [['tabAll', false], ['tabFav', true]]) $(id).addEventListener('click', () => { onlyFav = v; page = 1; renderBoard(); });
+  $('list').addEventListener('click', (e) => { const f = e.target.closest('[data-fav]'); if (f) { toggleFav(f.dataset.fav); return; } const b = e.target.closest('[data-id]'); if (b) go('q/' + b.dataset.id); });
   $('q').addEventListener('input', () => { page = 1; renderBoard(); });
   $('pager').addEventListener('click', (e) => {
     const b = e.target.closest('[data-pg]'); if (!b || b.disabled) return;
@@ -161,7 +175,12 @@
 
   // ---------- 상세 ----------
   async function loadDetail(id) {
-    try { state.detail = await api('/posts/' + encodeURIComponent(id)); }
+    const seq = favSeq, prev = state.detail && state.detail.post;
+    try {
+      const got = await api('/posts/' + encodeURIComponent(id));
+      if (seq !== favSeq && prev && prev.id === id) got.post.fav = prev.fav; // 불러오는 사이에 누른 즐겨찾기 유지
+      state.detail = got;
+    }
     catch (e) { state.detail = { error: e.message }; }
     if (state.view === 'detail') renderDetail();
   }
@@ -174,7 +193,7 @@
     const pl = Array.isArray(p.likedBy) ? p.likedBy : [];
     $('post').style.setProperty('--c', colorOf(p.nick));
     $('dT').textContent = p.title;
-    $('dMeta').innerHTML = `${avImg(p.av, true)}<b style="color:var(--ink)">${esc(p.nick)}</b><span>· ${esc(ago(p.at))}</span>`;
+    $('dMeta').innerHTML = `${avImg(p.av, true)}<b style="color:var(--ink)">${esc(p.nick)}</b><span>· ${esc(ago(p.at))}</span><span>· 👀 ${Number(p.views) || 0}명 읽음</span>${favBtn(p.id, p.fav, 'end')}`;
     $('dB').innerHTML = linkify(p.body) + photosHtml(imgIds(p));
     const k = 'p:' + p.id;
     const delP = (p.author === myId || adm) ? `<button class="link del" type="button" data-del="${esc(k)}">${state.delArm === k ? '한 번 더 누르면 삭제' : '질문 삭제'}</button>` : '<span></span>';
@@ -188,6 +207,8 @@
     }).join('') || '<p class="mut" style="padding:0 4px">첫 댓글을 남겨 보세요. 🙌</p>';
   }
   $('detail').addEventListener('click', async (e) => {
+    const fb = e.target.closest('[data-fav]');
+    if (fb) { toggleFav(fb.dataset.fav); return; }
     const zb = e.target.closest('[data-zoom]');
     if (zb) { e.preventDefault(); $('zoomImg').src = '/api/img/' + encodeURIComponent(zb.dataset.zoom); $('zoom').hidden = false; return; }
     const lb = e.target.closest('[data-like]');
