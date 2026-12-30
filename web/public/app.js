@@ -210,7 +210,7 @@
     const fb = e.target.closest('[data-fav]');
     if (fb) { toggleFav(fb.dataset.fav); return; }
     const zb = e.target.closest('[data-zoom]');
-    if (zb) { e.preventDefault(); $('zoomImg').src = '/api/img/' + encodeURIComponent(zb.dataset.zoom); $('zoom').hidden = false; return; }
+    if (zb) { e.preventDefault(); openZoom('/api/img/' + encodeURIComponent(zb.dataset.zoom)); return; }
     const lb = e.target.closest('[data-like]');
     if (lb) {
       if (lb.disabled) return;
@@ -239,7 +239,64 @@
   // ---------- 질문하기 / 댓글 ----------
   const askPics = picker({ input: $('askFile'), button: $('askPick'), box: $('askPh'), err: $('askErr'), max: 4 });
   const cPics = picker({ input: $('cFile'), button: $('cPick'), box: $('cPh'), err: $('cErr'), max: 2 });
-  $('zoom').addEventListener('click', () => { $('zoom').hidden = true; $('zoomImg').removeAttribute('src'); });
+
+  // ---------- 사진 크게 보기: 두 손가락·두 번 톡톡·버튼·휠로 확대, 끌어서 움직이기 ----------
+  const Z = { s: 1, x: 0, y: 0, pts: new Map(), moved: false, tapAt: 0, tapX: 0, tapY: 0 }, Z_MAX = 6;
+  function zDraw() {
+    const im = $('zoomImg'), box = $('zoom');
+    // 사진이 화면 밖으로 사라지지 않게 끝에서 멈춰요
+    const mx = Math.max(0, (im.offsetWidth * Z.s - box.clientWidth) / 2), my = Math.max(0, (im.offsetHeight * Z.s - box.clientHeight) / 2);
+    Z.x = Math.min(mx, Math.max(-mx, Z.x)); Z.y = Math.min(my, Math.max(-my, Z.y));
+    im.style.transform = `translate(${Z.x}px,${Z.y}px) scale(${Z.s})`;
+    $('zoomPct').textContent = Math.round(Z.s * 100) + '%';
+    $('zoomOut').disabled = Z.s <= 1; $('zoomIn').disabled = Z.s >= Z_MAX;
+  }
+  // (cx, cy) 자리를 그대로 둔 채 크기만 바꿔요
+  function zTo(s, cx = innerWidth / 2, cy = innerHeight / 2) {
+    s = Math.min(Z_MAX, Math.max(1, s));
+    const px = cx - innerWidth / 2, py = cy - innerHeight / 2, k = s / Z.s;
+    Z.x = px - (px - Z.x) * k; Z.y = py - (py - Z.y) * k; Z.s = s; zDraw();
+  }
+  function openZoom(src) {
+    Object.assign(Z, { s: 1, x: 0, y: 0, moved: false, tapAt: 0 }); Z.pts.clear();
+    $('zoomImg').src = src; $('zoom').hidden = false; document.body.style.overflow = 'hidden'; zDraw();
+    history.pushState({ zoom: 1 }, ''); // 휴대폰 뒤로 가기로도 사진만 닫혀요
+  }
+  function hideZoom() { $('zoom').hidden = true; $('zoomImg').removeAttribute('src'); document.body.style.overflow = ''; }
+  function closeZoom() { if ($('zoom').hidden) return; hideZoom(); if (history.state && history.state.zoom) history.back(); }
+  window.addEventListener('popstate', () => { if (!$('zoom').hidden) hideZoom(); });
+  window.addEventListener('resize', () => { if (!$('zoom').hidden) zDraw(); });
+  window.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeZoom(); });
+  $('zoomX').addEventListener('click', closeZoom);
+  $('zoomIn').addEventListener('click', () => zTo(Z.s * 1.5));
+  $('zoomOut').addEventListener('click', () => zTo(Z.s / 1.5));
+  $('zoom').addEventListener('wheel', (e) => { e.preventDefault(); zTo(Z.s * Math.exp(-e.deltaY * 0.002), e.clientX, e.clientY); }, { passive: false });
+  $('zoom').addEventListener('pointerdown', (e) => {
+    if (e.target.closest('button')) return;
+    if (!Z.pts.size) Z.moved = false; else Z.moved = true;
+    Z.pts.set(e.pointerId, { x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY });
+    try { $('zoom').setPointerCapture(e.pointerId); } catch {}
+  });
+  $('zoom').addEventListener('pointermove', (e) => {
+    const p = Z.pts.get(e.pointerId); if (!p) return;
+    const mid = () => { const a = [...Z.pts.values()].slice(0, 2); return { x: (a[0].x + a[1].x) / 2, y: (a[0].y + a[1].y) / 2, d: Math.hypot(a[0].x - a[1].x, a[0].y - a[1].y) || 1 }; };
+    if (Z.pts.size >= 2) {
+      const a = mid(); p.x = e.clientX; p.y = e.clientY; const b = mid();
+      Z.x += b.x - a.x; Z.y += b.y - a.y; zTo(Z.s * b.d / a.d, b.x, b.y);
+    } else {
+      if (Math.hypot(e.clientX - p.x0, e.clientY - p.y0) > 8) Z.moved = true;
+      Z.x += e.clientX - p.x; Z.y += e.clientY - p.y; p.x = e.clientX; p.y = e.clientY; zDraw();
+    }
+  });
+  const zUp = (e) => {
+    if (!Z.pts.delete(e.pointerId) || Z.pts.size || Z.moved || e.type === 'pointercancel') return;
+    const r = $('zoomImg').getBoundingClientRect(), x = e.clientX, y = e.clientY;
+    if (x < r.left || x > r.right || y < r.top || y > r.bottom) { e.preventDefault(); setTimeout(closeZoom, 0); return; } // 사진 바깥을 누르면 닫기
+    if (Date.now() - Z.tapAt < 350 && Math.hypot(x - Z.tapX, y - Z.tapY) < 40) { Z.tapAt = 0; if (Z.s > 1.05) zTo(1); else zTo(2.5, x, y); }
+    else { Z.tapAt = Date.now(); Z.tapX = x; Z.tapY = y; }
+  };
+  $('zoom').addEventListener('pointerup', zUp);
+  $('zoom').addEventListener('pointercancel', zUp);
   $('askBtn').addEventListener('click', () => { $('askT').value = ''; $('askB').value = ''; $('askErr').textContent = ''; askPics.clear(); go('ask'); });
   $('askCancel').addEventListener('click', () => go(''));
   $('askForm').addEventListener('submit', async (e) => {
